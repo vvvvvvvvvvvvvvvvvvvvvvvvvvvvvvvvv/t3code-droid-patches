@@ -19,7 +19,7 @@ result to this repository's releases.
 | --- | --- | --- |
 | `0001-droid-background-continuation` | `#33186`, `#33194` | Continues a Droid turn when a background `Task` or `Execute` command finishes after `end_turn`, including post-settle replies, Task cards, and context-meter updates. |
 | `0002-droid-reasoning-effort-discovery` | `#55694` | Reads Droid's per-model `_meta.factory.supportedReasoningEfforts` and `defaultReasoningEffort` from model metadata and selector choices. |
-| `0003-droid-skill-classification` | `#27108` | Exposes Droid's unprefixed advertised skills in the `$` picker and rewrites a leading `$skill` mention to Droid's native `/skill` command, with per-session command catalogs. |
+| `0003-droid-skill-classification` | `#27108` | Exposes Droid's unprefixed advertised skills in the `$` picker and rewrites a leading `$skill` mention to Droid's native `/skill` command, with normalized runtime command catalogs. |
 | `0004-droid-inline-html-artifacts` | `#38551` | Projects Droid `html_render` calls inline, including `{text: <json>}` result envelopes, `_meta.factory` MCP identity, and unnamed calls tied to thread-published pages. |
 | `0005-droid-usage-telemetry` | `#48268`, `#32083` | Reads Droid local session history (`$FACTORY_HOME/sessions`, default `~/.factory`) for tokens, per-model usage, reasoning tokens, and Factory credits (`reportedCredits`), with context usage verified from ACP `usage_update`. |
 | `0006-droid-update-safety` | distribution | Keeps patched servers on this patch mirror, discovers releases through the mirror's channel feed, verifies the packaged marker and release manifest, replaces cached stock runtimes, orders same-upstream-version `+droid.<n>` revisions, and refuses a stock T3 release URL. |

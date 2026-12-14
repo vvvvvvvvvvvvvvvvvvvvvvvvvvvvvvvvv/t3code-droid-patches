@@ -49,22 +49,34 @@ import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRunti
 import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import {
-  decodeAcpReplayTranscript,
-  makeAcpReplayCompletenessAssertion,
-  makeAcpReplayRuntime,
-  makeTurnInput,
-} from "./AcpAdapterV2.testkit.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { AcpRegistryAdapterV2Driver } from "@t3tools/provider-acp-registry/server";
-import {
-  ACP_REGISTRY_PROVIDER,
-  makeAcpRegistryAdapterV2,
-} from "@t3tools/provider-acp-registry/testing";
+import { AcpRegistrySettings } from "@t3tools/provider-acp-registry/settings";
+import * as AcpRegistryTesting from "@t3tools/provider-acp-registry/testing";
 
-const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
-  AcpRegistryAdapterV2Driver.configSchema,
-);
+// Upstream renamed the shared ACP testkit and V2 exports to versionless names.
+// Resolve them dynamically so the same behavioral tests run on stable and nightly.
+const acpTestkitModules = import.meta.glob("./AcpAdapter*.testkit.ts", {
+  eager: true,
+}) as Record<string, Record<string, unknown>>;
+const acpTestkit = Object.values(acpTestkitModules)[0];
+if (acpTestkit === undefined) throw new Error("ACP adapter testkit was not found");
+const decodeAcpReplayTranscript = acpTestkit.decodeAcpReplayTranscript as (
+  ...args: ReadonlyArray<unknown>
+) => Effect.Effect<any, any>;
+const makeAcpReplayRuntime = acpTestkit.makeAcpReplayRuntime as (input: any) => any;
+const makeTurnInput = acpTestkit.makeTurnInput as (input: any) => any;
+const ACP_REGISTRY_PROVIDER = AcpRegistryTesting.ACP_REGISTRY_PROVIDER;
+const makeAcpRegistryAdapter = ((AcpRegistryTesting as Record<string, unknown>)
+  .makeAcpRegistryAdapter ??
+  (AcpRegistryTesting as Record<string, unknown>).makeAcpRegistryAdapterV2) as (
+  options: any,
+) => Effect.Effect<any, any, any>;
+const runtimePolicySchema = ((ProviderAdapter as Record<string, unknown>)
+  .ProviderAdapterRuntimePolicy ??
+  (ProviderAdapter as Record<string, unknown>).ProviderAdapterV2RuntimePolicy) as {
+  make: (input: any) => any;
+};
+const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(AcpRegistrySettings);
 
 const layerHost = TestProviderHost.layer().pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -294,12 +306,12 @@ export const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(func
       );
     },
   };
-  const adapter = yield* makeAcpRegistryAdapterV2(adapterOptions).pipe(
+  const adapter = yield* makeAcpRegistryAdapter(adapterOptions).pipe(
     Effect.provide(layerInjectedRuntimeCatalog),
   );
   const threadId = ThreadId.make("thread-claude-lifecycle");
   const modelSelection = { instanceId, model: "default" } as const;
-  const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  const runtimePolicy = runtimePolicySchema.make({
     runtimeMode,
     interactionMode: "default",
     cwd: replayDir,
@@ -317,7 +329,7 @@ export const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(func
       "Claude ACP v2 must report background work after foreground idle",
     );
   }
-  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const events = yield* Queue.unbounded<any>();
   yield* runtime.events.pipe(
     Stream.runForEach((event) => Queue.offer(events, event)),
     Effect.forkScoped,
@@ -327,7 +339,7 @@ export const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(func
   const turnInput = (
     ordinal: number,
     options: { readonly continuation?: boolean; readonly messageText?: string } = {},
-  ): ProviderAdapter.ProviderAdapterV2TurnInput => ({
+  ): any => ({
     appThread: {
       createdBy: "user",
       creationSource: "web",
@@ -369,9 +381,9 @@ export const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(func
     modelSelection,
     runtimePolicy,
   });
-  const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+  const until = (predicate: (event: any) => boolean) =>
     Effect.gen(function* () {
-      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const seen: Array<any> = [];
       while (true) {
         const event = yield* Queue.take(events);
         seen.push(event);

@@ -1,5 +1,5 @@
 diff --git a/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts b/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
-index be6f655a94e250e4e0fe46968009cc35b87b5ecb..54c099b43edb18bec0255c7e44040728f72985cd 100644
+index be6f655a..54c099b4 100644
 --- a/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
 +++ b/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
 @@ -74,9 +74,11 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
@@ -65,7 +65,7 @@ index be6f655a94e250e4e0fe46968009cc35b87b5ecb..54c099b43edb18bec0255c7e44040728
    const watchAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["watchAvailableCommands"] =
      (instanceId, onUpdate) =>
 diff --git a/packages/provider-acp-registry/src/server/adapter.ts b/packages/provider-acp-registry/src/server/adapter.ts
-index ba3c50013dacbcd91f8d90025da2bd6592bb5043..750b06c76879f8e5938154ebac4a8828b14e6a79 100644
+index 656aa573..206b08a5 100644
 --- a/packages/provider-acp-registry/src/server/adapter.ts
 +++ b/packages/provider-acp-registry/src/server/adapter.ts
 @@ -43,6 +43,7 @@ import {
@@ -76,28 +76,23 @@ index ba3c50013dacbcd91f8d90025da2bd6592bb5043..750b06c76879f8e5938154ebac4a8828
  } from "./probe.ts";
  import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
  import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
-@@ -351,10 +352,11 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
-     ...(runtimeCoordinator === undefined
-       ? {}
-       : {
--          onAvailableCommandsUpdate: (commands) =>
-+          onAvailableCommandsUpdate: (commands, sessionId) =>
+@@ -353,7 +354,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
+           onAvailableCommandsUpdate: (commands) =>
              runtimeCoordinator.publishAvailableCommands(
                options.instanceId,
 -              normalizeAcpRegistryCommands(commands),
 +              normalizeAcpRegistryCommands(commands, isDroid ? "factory-droid" : registryAgentId),
-+              sessionId,
              ),
            ...(isDevin
              ? {
-@@ -395,6 +397,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
+@@ -372,6 +373,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                    ),
                }
              : {}),
 +          ...(isDroid
 +            ? {
-+                rewriteUserText: (text, _turnInput, sessionId) =>
-+                  runtimeCoordinator.getAvailableCommands(options.instanceId, sessionId).pipe(
++                rewriteUserText: (text) =>
++                  runtimeCoordinator.getAvailableCommands(options.instanceId).pipe(
 +                    Effect.map(
 +                      Option.match({
 +                        onNone: () => text,
@@ -108,11 +103,11 @@ index ba3c50013dacbcd91f8d90025da2bd6592bb5043..750b06c76879f8e5938154ebac4a8828
 +                  ),
 +              }
 +            : {}),
-           onSessionConfigurationUpdate: (configOptions, modeState, modelState, updateOptions) => {
-             const normalized = normalizeAcpRegistryLiveConfiguration(
-               configOptions,
+           // A new Copilot session starts at its own effort, not the one the composer shows.
+           ...(isCopilot
+             ? {
 diff --git a/packages/provider-acp-registry/src/server/probe.ts b/packages/provider-acp-registry/src/server/probe.ts
-index 2413e8ff7fcf064f21a99a57e94094ff0bac4658..2aa75f904af1f6cc4758677d989b29645e2ddd75 100644
+index 88a650c4..0db6d944 100644
 --- a/packages/provider-acp-registry/src/server/probe.ts
 +++ b/packages/provider-acp-registry/src/server/probe.ts
 @@ -30,6 +30,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
@@ -123,94 +118,7 @@ index 2413e8ff7fcf064f21a99a57e94094ff0bac4658..2aa75f904af1f6cc4758677d989b2964
  import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
  import {
    findModelConfigOption,
-@@ -72,16 +73,39 @@ const boundedNonBlankPath = (value: string, maximumLength: number): string | und
- 
- /**
-  * The session's reasoning option with the levels a model advertises in `_meta`, in the
-- * shape Grok uses. Null when the model has none, undefined when it says nothing.
-+ * shapes Grok and Factory Droid use. Null when the model has none, undefined when it says nothing.
-  */
- function advertisedReasoningEffort(
-   option: EffectAcpSchema.SessionConfigOption | undefined,
-   meta: Readonly<Record<string, unknown>> | null | undefined,
-+  choiceFactory: unknown,
- ): AcpRegistryProbeModel["reasoningEffort"] {
--  if (option?.type !== "select" || meta == null) return undefined;
--  if (meta.supportsReasoningEffort === false) return null;
--  if (!Array.isArray(meta.reasoningEfforts)) return undefined;
--  const options = meta.reasoningEfforts.flatMap((level: unknown) =>
-+  if (option?.type !== "select") return undefined;
-+  if (meta?.supportsReasoningEffort === false) return null;
-+  let levels: ReadonlyArray<unknown>;
-+  let selected: unknown;
-+  if (Array.isArray(meta?.reasoningEfforts)) {
-+    levels = meta.reasoningEfforts;
-+    selected = meta.reasoningEffort;
-+  } else {
-+    // Factory Droid publishes each model's levels under `_meta.factory` in both the
-+    // model catalog and the model selector choices.
-+    const factory = meta?.factory ?? choiceFactory;
-+    if (
-+      typeof factory !== "object" ||
-+      factory === null ||
-+      !("supportedReasoningEfforts" in factory) ||
-+      !Array.isArray(factory.supportedReasoningEfforts) ||
-+      !factory.supportedReasoningEfforts.every(
-+        (level: unknown) => typeof level === "string" && level.trim().length > 0,
-+      )
-+    ) {
-+      return undefined;
-+    }
-+    levels = factory.supportedReasoningEfforts.map((value: unknown) => ({ value }));
-+    selected = "defaultReasoningEffort" in factory ? factory.defaultReasoningEffort : undefined;
-+  }
-+  const options = levels.flatMap((level: unknown) =>
-     typeof level === "object" &&
-     level !== null &&
-     "value" in level &&
-@@ -94,7 +118,7 @@ function advertisedReasoningEffort(
-         ]
-       : [],
-   );
--  const currentValue = typeof meta.reasoningEffort === "string" ? meta.reasoningEffort : "";
-+  const currentValue = typeof selected === "string" ? selected : "";
-   return (
-     acpProviderOptionDescriptors({
-       configOptions: [{ ...option, options, currentValue }],
-@@ -242,14 +266,15 @@ export function normalizeAcpRegistryLiveConfiguration(
-   const modelOption = findModelConfigOption(configOptions);
-   const currentModelId =
-     modelOption?.type === "select" ? modelOption.currentValue : modelState?.currentModelId;
-+  const modelChoices = modelOption && flattenSelectChoices(modelOption.options);
-   const candidates =
--    modelOption === undefined
-+    modelChoices === undefined
-       ? (modelState?.availableModels ?? []).map((model) => ({
-           id: model.modelId,
-           name: model.name,
-           description: model.description ?? null,
-         }))
--      : flattenSelectChoices(modelOption.options).map((model) => ({
-+      : modelChoices.map((model) => ({
-           id: model.value,
-           name: model.name,
-           description: model.description ?? null,
-@@ -261,10 +286,14 @@ export function normalizeAcpRegistryLiveConfiguration(
-   const effortOption =
-     configOptions.find((option) => option.category === "thought_level") ??
-     configOptions.find(isAcpThoughtLevelOption);
-+  const choiceFactories = new Map(
-+    modelChoices?.map((choice) => [choice.value, choice._meta?.factory]),
-+  );
-   const models = normalizeModels(candidates, boundedCurrentModelId).map((model) => {
-     const reasoningEffort = advertisedReasoningEffort(
-       effortOption,
-       modelState?.availableModels.find((info) => info.modelId === model.id)?._meta,
-+      choiceFactories.get(model.id),
-     );
-     return reasoningEffort === undefined ? model : { ...model, reasoningEffort };
-   });
-@@ -293,6 +322,54 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
+@@ -322,6 +323,54 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
    skills: [],
  });
  
@@ -265,7 +173,7 @@ index 2413e8ff7fcf064f21a99a57e94094ff0bac4658..2aa75f904af1f6cc4758677d989b2964
  function acpRegistryAdvertisesModelCatalog(
    configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
    modelState?: EffectAcpSchema.SessionModelState | null,
-@@ -306,7 +383,9 @@ function acpRegistryAdvertisesModelCatalog(
+@@ -335,7 +384,9 @@ function acpRegistryAdvertisesModelCatalog(
  
  export function normalizeAcpRegistryCommands(
    commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
@@ -275,7 +183,7 @@ index 2413e8ff7fcf064f21a99a57e94094ff0bac4658..2aa75f904af1f6cc4758677d989b2964
    const seen = new Set<string>();
    const slashCommands: Array<ServerProviderSlashCommand> = [];
    const skills: Array<ServerProviderSkill> = [];
-@@ -629,10 +708,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
+@@ -658,10 +709,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
        yield* runtime.handleSessionUpdate((notification) => {
          const update = notification.update;
          if (update.sessionUpdate === "available_commands_update") {
@@ -293,54 +201,3 @@ index 2413e8ff7fcf064f21a99a57e94094ff0bac4658..2aa75f904af1f6cc4758677d989b2964
          }
          if (update.sessionUpdate === "config_option_update") {
            const hasAdvertisedModels = acpRegistryAdvertisesModelCatalog(update.configOptions);
-diff --git a/packages/provider-acp-registry/src/testing.ts b/packages/provider-acp-registry/src/testing.ts
-index a9dee77caad1ad0ec8cd2a4ab98bf6d75b5afd3b..c625582477a0eac53e17cd3ed5262d9501ffabd0 100644
---- a/packages/provider-acp-registry/src/testing.ts
-+++ b/packages/provider-acp-registry/src/testing.ts
-@@ -19,6 +19,7 @@ export {
-   normalizeAcpRegistryAuthMethods,
-   normalizeAcpRegistryCommands,
-   probeAcpRegistryConfiguration,
-+  rewriteAcpRegistrySkillMention,
-   type AcpRegistryAvailableCommands,
-   type AcpRegistryLiveConfiguration,
- } from "./server/probe.ts";
-diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..8fcca705b849fa39f5662492dc7c8a846627dd17 100644
---- a/packages/provider-acp/src/server/adapter.ts
-+++ b/packages/provider-acp/src/server/adapter.ts
-@@ -500,6 +500,7 @@ export interface AcpAdapterV2Flavor {
-   readonly rewriteUserText?: (
-     text: string,
-     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
-+    sessionId: string,
-   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
-   readonly driver: ProviderDriverKind;
-   readonly capabilities: OrchestrationV2ProviderCapabilities;
-@@ -528,6 +529,7 @@ export interface AcpAdapterV2Flavor {
-   readonly ignoreSessionUpdate?: (notification: EffectAcpSchema.SessionNotification) => boolean;
-   readonly onAvailableCommandsUpdate?: (
-     commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
-+    sessionId: string,
-   ) => Effect.Effect<void>;
-   readonly onSessionConfigurationUpdate?: (
-     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
-@@ -9255,7 +9257,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
-                   );
-                   return updated;
-                 });
--                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
-+                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands, sessionId) ??
-+                  Effect.void;
-               }
-               if (
-                 notification.update.sessionUpdate === "config_option_update" ||
-@@ -11646,7 +11649,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
-             flavor.rewriteUserText === undefined
-               ? turnInput.message.text
-               : yield* flavor
--                  .rewriteUserText(turnInput.message.text, turnInput)
-+                  .rewriteUserText(turnInput.message.text, turnInput, sessionId)
-                   .pipe(
-                     Effect.provideService(
-                       ChildProcessSpawner.ChildProcessSpawner,
