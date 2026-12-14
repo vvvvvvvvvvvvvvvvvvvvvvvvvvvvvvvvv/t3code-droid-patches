@@ -1,0 +1,120 @@
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..bff213b444c078bbba40158cccf023c07074b682 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -41,7 +41,10 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+ import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
+ import { parseGrepOutput } from "@t3tools/shared/grepOutput";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+-import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
++import {
++  HTML_RENDER_TOOL_NAME,
++  type HtmlRenderReference,
++} from "@t3tools/shared/htmlRender";
+ import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
+ import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
+ import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
+@@ -2129,6 +2132,8 @@ interface ActiveAcpTurn {
+   readonly blockedInputRecoveryKeys: Set<string>;
+   /** `${toolCallId}\0${tool}\0${inputHash}` keys already tried for input-only recovery. */
+   readonly attemptedInputRecoveryKeys: Set<string>;
++  /** Rendered pages recovered for unnamed ACP tool calls from this thread's MCP session. */
++  readonly recoveredHtmlRenders: Map<string, HtmlRenderReference>;
+   /** Tools the agent failed after Stop; later updates keep them interrupted. */
+   readonly stoppedToolCallIds: Set<string>;
+   readonly toolUpdatesSkipped: Map<string, number>;
+@@ -6768,6 +6773,31 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+               toolCall.toolCallId,
+             ),
+           });
++          // Some agents (Droid in script mode) report T3 calls with no MCP name or _meta; only a
++          // page this thread published identifies the call. Reads, commands and failures keep their rows.
++          const unnamedRender =
++            mcpIdentity === undefined &&
++            status === "completed" &&
++            (toolCall.kind ?? "other") === "other" &&
++            !projectAsCommandExecution &&
++            compactDynamicToolOutput(rawOutput)?.isError !== true &&
++            compactDynamicToolOutput(rawOutputRecord?.result)?.isError !== true;
++          let recoveredPage = unnamedRender
++            ? context.recoveredHtmlRenders.get(toolCall.toolCallId)
++            : undefined;
++          if (unnamedRender && recoveredPage === undefined) {
++            const toolName = `t3-code.${HTML_RENDER_TOOL_NAME}`;
++            const reportedPage =
++              htmlRenderFromToolItem({ toolName, output: acpMcpToolCallOutput(rawOutput) }) ??
++              htmlRenderFromToolItem({ toolName, output: textFromUnknown(rawOutput) });
++            recoveredPage =
++              reportedPage === undefined
++                ? undefined
++                : yield* mcpSessions.takeHtmlRender(context.input.threadId, {}, reportedPage);
++            if (recoveredPage !== undefined) {
++              context.recoveredHtmlRenders.set(toolCall.toolCallId, recoveredPage);
++            }
++          }
+           let turnItem: OrchestrationV2TurnItem;
+           if (toolCall.toolCallId.startsWith("acp-compaction:")) {
+             const summary =
+@@ -6956,6 +6986,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+             yield* rearmDeferredFinalize(context);
+             return;
++          } else if (recoveredPage !== undefined) {
++            turnItem = {
++              ...base,
++              title: null,
++              ...mcpToolPresentation({ serverName: "t3-code", toolName: HTML_RENDER_TOOL_NAME }),
++              type: "dynamic_tool",
++              toolName: `t3-code.${HTML_RENDER_TOOL_NAME}`,
++              input: rawInputRecord ?? {},
++              output: { htmlRender: recoveredPage },
++            };
+           } else {
+             turnItem = buildAcpStandardToolTurnItem({
+               base,
+@@ -12321,6 +12361,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+               drainedToolResultKeys: new Set(),
+               blockedInputRecoveryKeys: new Set(),
+               attemptedInputRecoveryKeys: new Set(),
++              recoveredHtmlRenders: new Map(),
+               stoppedToolCallIds: new Set(),
+               toolUpdatesSkipped: new Map(),
+               toolStartedAt: new Map(),
+diff --git a/packages/provider-acp/src/server/runtimeModel.ts b/packages/provider-acp/src/server/runtimeModel.ts
+index a87064b98bc7caa9a78c6d10752900b6934b0619..05479e2b1c9b17183cdf1ff10d78f05f9896a83e 100644
+--- a/packages/provider-acp/src/server/runtimeModel.ts
++++ b/packages/provider-acp/src/server/runtimeModel.ts
+@@ -1224,6 +1224,13 @@ export function extractMcpToolCallIdentity(
+   ) {
+     return { server: kiroServer, tool: kiroToolId.slice(kiroServer.length + 2) };
+   }
++  // Factory Droid tags MCP calls with `_meta.factory: { source: "mcp", server, tool }`.
++  const factory = isRecord(meta?.factory) ? meta.factory : undefined;
++  const factoryServer = typeof factory?.server === "string" ? factory.server.trim() : "";
++  const factoryTool = typeof factory?.tool === "string" ? factory.tool.trim() : "";
++  if (factory?.source === "mcp" && factoryServer.length > 0 && factoryTool.length > 0) {
++    return { server: factoryServer, tool: factoryTool };
++  }
+   const claudeCode = isRecord(meta?.claudeCode) ? meta.claudeCode : undefined;
+   const gooseToolCall = isRecord(meta?.goose)
+     ? isRecord(meta.goose.toolCall)
+diff --git a/packages/shared/src/toolOutput.ts b/packages/shared/src/toolOutput.ts
+index cf76d3b4e550920b05bddc82ac8d3c4c9b8fbf6c..a8728a8e3bb5870a742821b7d17d2474d5df7c99 100644
+--- a/packages/shared/src/toolOutput.ts
++++ b/packages/shared/src/toolOutput.ts
+@@ -122,6 +122,15 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
+     const nested = readResult(content, budget, depth + 1);
+     return { ...nested, failed: failed || nested.failed };
+   }
++  // Factory Droid sends an MCP result over ACP as `{ text: <result JSON> }`.
++  if (
++    typeof value.text === "string" &&
++    Object.keys(value).length === 1 &&
++    /^\s*[[{]/.test(value.text)
++  ) {
++    const nested = readResult(value.text, budget, depth + 1);
++    if (nested.data !== undefined || nested.failed || budget.exceeded) return nested;
++  }
+   return { data: value, failed };
+ }
+ 

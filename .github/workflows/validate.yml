@@ -1,0 +1,90 @@
+name: Validate patch repository
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts-and-quota:
+    name: Patch repository scripts and quota bridge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check shell scripts
+        run: |
+          sh -n scripts/install.sh
+          sh -n install.sh
+          bash -n droid-quota/install.sh
+          bash -n droid-quota/uninstall.sh
+
+      - name: Test release planning and feed scripts
+        run: node --test scripts/test/*.test.mjs
+
+      - name: Test Factory Droid quota bridge
+        run: node --test droid-quota/test/*.test.mjs
+
+      - name: Validate JSON catalogs
+        run: |
+          node -e "JSON.parse(require('node:fs').readFileSync('patches/index.json', 'utf8'))"
+          node -e "JSON.parse(require('node:fs').readFileSync('tests/upstream-focused.json', 'utf8'))"
+
+  upstream-patches:
+    name: Apply patches and run upstream regressions
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Resolve latest stable upstream tag
+        id: upstream
+        run: |
+          node --input-type=module - <<'NODE' >> "$GITHUB_OUTPUT"
+          const response = await fetch('https://api.github.com/repos/pingdotgg/t3code/releases?per_page=30', {
+            headers: { Accept: 'application/vnd.github+json', ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const releases = await response.json();
+          const stable = releases.find((release) => !release.draft && /^v\d+\.\d+\.\d+$/.test(release.tag_name));
+          if (!stable) throw new Error('No stable upstream release found');
+          console.log(`tag=${stable.tag_name}`);
+          NODE
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Prepare upstream checkout
+        run: |
+          node scripts/prepare-upstream.mjs --directory upstream --tag "${{ steps.upstream.outputs.tag }}"
+
+      - name: Install filtered upstream dependencies
+        working-directory: upstream
+        run: |
+          vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Apply patches and run behavioral and focused upstream tests
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${{ steps.upstream.outputs.tag }}" \
+            --output manifest.json

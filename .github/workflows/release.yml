@@ -1,0 +1,319 @@
+name: Release Factory Droid patched T3 Code
+
+on:
+  schedule:
+    # Poll stable and nightly upstream releases. Already-published upstream commits
+    # and patch states are skipped without running a build.
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Channel to resolve from upstream (auto tracks both)"
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - stable
+          - nightly
+      upstream_tag:
+        description: "Exact upstream tag to build/republish (overrides channel resolution)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: droid-patch-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve upstream targets and patch plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_build: ${{ steps.plan.outputs.has_build }}
+      plans: ${{ steps.plan.outputs.plans }}
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Plan releases
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          args=(--repository "$REPOSITORY" --github-output --output release-plan.json)
+          if [[ -n "${DISPATCH_UPSTREAM_TAG:-}" ]]; then
+            args+=(--upstream-tag "$DISPATCH_UPSTREAM_TAG")
+            if [[ -n "${DISPATCH_CHANNEL:-}" && "${DISPATCH_CHANNEL}" != "auto" ]]; then
+              args+=(--channel "$DISPATCH_CHANNEL")
+            fi
+          else
+            case "${DISPATCH_CHANNEL:-auto}" in
+              auto) args+=(--channels stable,nightly) ;;
+              stable|nightly) args+=(--channels "${DISPATCH_CHANNEL}") ;;
+              *) echo "Unsupported channel: ${DISPATCH_CHANNEL}" >&2; exit 2 ;;
+            esac
+          fi
+          node scripts/plan-releases.mjs "${args[@]}"
+          cat release-plan.json
+
+  build:
+    name: Build, test, smoke and publish ${{ matrix.releaseTag }}
+    needs: [resolve]
+    if: needs.resolve.outputs.has_build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
+    env:
+      PATCH_REVISION: ${{ matrix.patchRevision }}
+      VERSION: ${{ matrix.version }}
+      UPSTREAM_TAG: ${{ matrix.upstreamTag }}
+      UPSTREAM_VERSION: ${{ matrix.upstreamVersion }}
+      UPSTREAM_COMMIT: ${{ matrix.upstreamCommit }}
+      CHANNEL: ${{ matrix.channel }}
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Install Linux packaging tools and runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf libatomic1
+
+      - name: Prepare upstream checkout
+        run: |
+          node scripts/prepare-upstream.mjs \
+            --directory upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output upstream.json
+          test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
+
+      - name: Install filtered upstream dependencies
+        working-directory: upstream
+        run: |
+          vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Apply independent patches and run behavioral regressions
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output manifest-partial.json
+
+      - name: Build Linux x64 CLI archive
+        run: |
+          node scripts/build-release.mjs \
+            --upstream upstream \
+            --version "${VERSION}" \
+            --upstream-version "${UPSTREAM_VERSION}" \
+            --upstream-tag "${UPSTREAM_TAG}" \
+            --upstream-commit "${UPSTREAM_COMMIT}" \
+            --channel "${CHANNEL}" \
+            --manifest manifest-partial.json \
+            --output-dir dist \
+            --result build-result.json
+          ls -lh dist
+
+      - name: Run upstream archive smoke test
+        working-directory: upstream
+        run: |
+          node scripts/smoke-cli-archive.ts \
+            --archive "../dist/t3-${VERSION}-linux-x64.tar.gz" \
+            --expect-version "${VERSION}"
+
+      - name: Run patched packaged runtime smoke test
+        run: |
+          node scripts/smoke-packaged-runtime.mjs \
+            --archive "dist/t3-${VERSION}-linux-x64.tar.gz" \
+            --expect-version "${VERSION}" \
+            --manifest dist/droid-patch-manifest.json
+
+      - name: Download previous patched release for native update validation
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Use the previous published stable/nightly release as the starting runtime.
+          mapfile -t tags < <(gh release list --limit 50 --exclude-drafts --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+\.[0-9]+)?(\+droid\.[0-9]+)?$' || true)
+          current_tag=""
+          for tag in "${tags[@]}"; do
+            if [[ "$tag" != "v${VERSION}" ]]; then
+              current_tag="$tag"
+              break
+            fi
+          done
+          if [[ -z "$current_tag" ]]; then
+            echo "current_archive=" >> "$GITHUB_OUTPUT"
+            echo "current_manifest=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p previous
+          gh release download "$current_tag" --dir previous \
+            --pattern "t3-*-linux-x64.tar.gz" \
+            --pattern "droid-patch-manifest.json" || true
+          archive="$(find previous -maxdepth 1 -name 't3-*-linux-x64.tar.gz' | head -n 1 || true)"
+          previous_manifest="$(find previous -maxdepth 1 -name 'droid-patch-manifest.json' | head -n 1 || true)"
+          if [[ -n "$archive" ]]; then
+            echo "current_archive=$archive" >> "$GITHUB_OUTPUT"
+            echo "current_manifest=$previous_manifest" >> "$GITHUB_OUTPUT"
+            echo "Using previous patched runtime $current_tag for update validation."
+          else
+            echo "current_archive=" >> "$GITHUB_OUTPUT"
+            echo "current_manifest=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate packaged update safety and native update flow
+        run: |
+          args=(
+            --archive "dist/t3-${VERSION}-linux-x64.tar.gz"
+            --manifest dist/droid-patch-manifest.json
+            --result update-validation.json
+          )
+          if [[ -n "${{ steps.previous.outputs.current_archive }}" ]]; then
+            args+=(--current-archive "${{ steps.previous.outputs.current_archive }}")
+          fi
+          node scripts/validate-packaged-update.mjs "${args[@]}"
+
+      - name: Validate one-time migration and subsequent native update
+        env:
+          PREVIOUS_ARCHIVE: ${{ steps.previous.outputs.current_archive }}
+          PREVIOUS_MANIFEST: ${{ steps.previous.outputs.current_manifest }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${PREVIOUS_ARCHIVE:-}" && -f "${PREVIOUS_MANIFEST:-}" ]]; then
+            node scripts/validate-migration.mjs \
+              --archive "$PREVIOUS_ARCHIVE" \
+              --manifest "$PREVIOUS_MANIFEST" \
+              --next-archive "dist/t3-${VERSION}-linux-x64.tar.gz" \
+              --next-manifest dist/droid-patch-manifest.json \
+              --result migration-validation.json
+          else
+            node scripts/validate-migration.mjs \
+              --archive "dist/t3-${VERSION}-linux-x64.tar.gz" \
+              --manifest dist/droid-patch-manifest.json \
+              --result migration-validation.json
+          fi
+
+      - name: Check manifest and checksums
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const manifest = JSON.parse(fs.readFileSync('dist/droid-patch-manifest.json', 'utf8'));
+          const archive = `dist/t3-${manifest.version}-linux-x64.tar.gz`;
+          const digest = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+          if (manifest.archive?.sha256 !== digest) throw new Error('manifest archive hash mismatch');
+          const sums = fs.readFileSync('dist/SHA256SUMS', 'utf8');
+          if (!sums.includes(`${digest}  t3-${manifest.version}-linux-x64.tar.gz`)) {
+            throw new Error('SHA256SUMS mismatch');
+          }
+          if (manifest.version !== process.env.VERSION) throw new Error('manifest version mismatch');
+          if (manifest.patchRevision !== Number(process.env.PATCH_REVISION)) {
+            throw new Error('manifest patch revision mismatch');
+          }
+          if (!manifest.appliedPatches.includes('0006-droid-update-safety')) {
+            throw new Error('distribution patch was not applied');
+          }
+          console.log(`Verified release manifest for ${manifest.version} with patches ${manifest.appliedPatches.join(', ')}`);
+          NODE
+
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXISTING_RELEASE: ${{ matrix.existingRelease }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          notes="Factory Droid patched T3 Code ${VERSION} built from upstream ${UPSTREAM_TAG} (${UPSTREAM_COMMIT}). Applied patches: $(node -p "require('./dist/droid-patch-manifest.json').appliedPatches.join(', ')"). Skipped patches: $(node -p "(require('./dist/droid-patch-manifest.json').skippedPatches || []).join(', ') || 'none'")."
+          release_args=(--title "T3 Code ${VERSION} (Factory Droid patches)" --notes "$notes" --latest=false)
+          if [[ "${CHANNEL}" == "nightly" ]]; then
+            release_args+=(--prerelease)
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" \
+              "dist/t3-${VERSION}-linux-x64.tar.gz" \
+              "dist/SHA256SUMS" \
+              "dist/droid-patch-manifest.json" \
+              "dist/manifest.json" \
+              --clobber
+          else
+            gh release create "$tag" \
+              "${release_args[@]}" \
+              --target "${GITHUB_SHA}" \
+              "dist/t3-${VERSION}-linux-x64.tar.gz" \
+              "dist/SHA256SUMS" \
+              "dist/droid-patch-manifest.json" \
+              "dist/manifest.json"
+          fi
+          gh release view "$tag" --json tagName,assets,isPrerelease > release-published.json
+          node - <<'NODE'
+          const release = require('./release-published.json');
+          const expected = new Set([
+            `t3-${process.env.VERSION}-linux-x64.tar.gz`,
+            'SHA256SUMS',
+            'droid-patch-manifest.json',
+            'manifest.json',
+          ]);
+          const names = new Set(release.assets.map((asset) => asset.name));
+          for (const name of expected) {
+            if (!names.has(name)) throw new Error(`published release ${release.tagName} is missing ${name}`);
+          }
+          NODE
+
+      - name: Update channel feed after assets are published
+        id: feed
+        run: |
+          node scripts/build-feed.mjs \
+            --manifest dist/droid-patch-manifest.json \
+            --output-dir feed-out \
+            --release-base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download" \
+            --result feed-result.json \
+            --github-output
+          cat feed-result.json
+
+      - name: Publish channel feed
+        if: steps.feed.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view droid-patch-feed >/dev/null 2>&1; then
+            gh release create droid-patch-feed \
+              --prerelease \
+              --latest=false \
+              --title "Factory Droid patch feed" \
+              --notes "Latest published Factory Droid patched T3 Code release per channel. Used by \`t3 update\` on patched servers. Do not delete." \
+              --target "${GITHUB_SHA}"
+          fi
+          gh release upload droid-patch-feed "feed-out/${{ steps.feed.outputs.channel }}.json" --clobber
+          gh release view droid-patch-feed --json assets --jq '.assets[].name'

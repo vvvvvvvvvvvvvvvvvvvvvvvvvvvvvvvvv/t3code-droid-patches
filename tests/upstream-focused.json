@@ -1,0 +1,18 @@
+[
+  "apps/server/src/provider/AcpRegistryProbe.test.ts",
+  "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts",
+  "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+  "apps/server/src/cloud/pinnedRuntime.test.ts",
+  "apps/server/src/cloud/selfUpdate.test.ts",
+  "apps/server/src/cloud/bootService.test.ts",
+  "apps/server/src/cloud/servicePreflight.test.ts",
+  "apps/server/src/cli/update.test.ts",
+  "apps/server/src/serviceLauncher.test.ts",
+  "apps/server/src/usage/usageAggregation.test.ts",
+  "apps/server/src/usage/UsageService.test.ts",
+  "packages/provider-acp/src/server/adapter.test.ts",
+  "packages/provider-acp/src/server/runtimeModel.test.ts",
+  "packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.test.ts",
+  "packages/provider-acp-registry/src/server/driver.test.ts",
+  "packages/shared/src/toolOutput.test.ts"
+]

@@ -1,0 +1,664 @@
+diff --git a/apps/mobile-nitro/src/features/usage/usageColors.ts b/apps/mobile-nitro/src/features/usage/usageColors.ts
+index 47c208bb5d918590b48c64785663465a186d3f93..38d578f065eaffc37112dae8be93898fb3280f94 100644
+--- a/apps/mobile-nitro/src/features/usage/usageColors.ts
++++ b/apps/mobile-nitro/src/features/usage/usageColors.ts
+@@ -14,6 +14,7 @@ export function useProviderColors(): Record<UsageProviderKind, string> {
+     antigravity: "#8c7bd1",
+     pi: "#4d9f8a",
+     muse: "#0866ff",
++    factory: "#ea580c",
+   };
+ }
+ 
+diff --git a/apps/mobile-nitro/src/features/usage/usageProviders.ts b/apps/mobile-nitro/src/features/usage/usageProviders.ts
+index 2b9c24b4e82047ae3a1e7b67d8d9c2f83dd62450..7a49a7029bb85e98f11738d48c077bfd5dffd9f0 100644
+--- a/apps/mobile-nitro/src/features/usage/usageProviders.ts
++++ b/apps/mobile-nitro/src/features/usage/usageProviders.ts
+@@ -13,10 +13,12 @@ export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
+   "antigravity",
+   "pi",
+   "muse",
++  "factory",
+ ];
+ 
+ export function usageProviderKind(driver: string): UsageProviderKind | null {
+   if (driver === "claudeAgent") return "claude";
++  if (driver === "acpRegistry") return "factory";
+   return PROVIDER_ORDER.find((kind) => kind === driver) ?? null;
+ }
+ 
+@@ -29,4 +31,5 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
+   antigravity: "Antigravity",
+   pi: "Pi",
+   muse: "Muse Code",
++  factory: "Factory Droid",
+ };
+diff --git a/apps/mobile/src/features/usage/providerColors.ts b/apps/mobile/src/features/usage/providerColors.ts
+index 683601e20815b84f4ed1a8de2bf0dbba0932e301..dee64989331711bb70da81dd394897a76ea79bd3 100644
+--- a/apps/mobile/src/features/usage/providerColors.ts
++++ b/apps/mobile/src/features/usage/providerColors.ts
+@@ -10,5 +10,6 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
+     antigravity: "#8c7bd1",
+     pi: "#4d9f8a",
+     muse: "#0866ff",
++    factory: "#ea580c",
+   };
+ }
+diff --git a/apps/mobile/src/features/usage/usageProviders.ts b/apps/mobile/src/features/usage/usageProviders.ts
+index bf5dc1bc4418134b814d587e6c7019431130f338..30e87c738fd0222445ca0bd8e559f1bb417fac82 100644
+--- a/apps/mobile/src/features/usage/usageProviders.ts
++++ b/apps/mobile/src/features/usage/usageProviders.ts
+@@ -15,10 +15,12 @@ export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
+   "antigravity",
+   "pi",
+   "muse",
++  "factory",
+ ];
+ 
+ export function usageProviderKind(driver: string): UsageProviderKind | null {
+   if (driver === "claudeAgent") return "claude";
++  if (driver === "acpRegistry") return "factory";
+   return PROVIDER_ORDER.find((kind) => kind === driver) ?? null;
+ }
+ 
+@@ -31,6 +33,7 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
+   antigravity: "Antigravity",
+   pi: "Pi",
+   muse: "Muse Code",
++  factory: "Factory Droid",
+ };
+ 
+ export function useProviderColors(): Record<UsageProviderKind, string> {
+diff --git a/apps/server/src/provider/builtInDrivers.ts b/apps/server/src/provider/builtInDrivers.ts
+index 448c563bb7a7ed3718d2c86aacc6f56adfea8c57..7880edb9baee84fb7fb7a47a54b926011ae6f26c 100644
+--- a/apps/server/src/provider/builtInDrivers.ts
++++ b/apps/server/src/provider/builtInDrivers.ts
+@@ -48,7 +48,8 @@ export type BuiltInUsageReadersEnv =
+   | ProviderUsageReaderEnv<typeof AntigravityDriver>
+   | ProviderUsageReaderEnv<typeof CursorDriver>
+   | ProviderUsageReaderEnv<typeof PiDriver>
+-  | ProviderUsageReaderEnv<typeof MuseDriver>;
++  | ProviderUsageReaderEnv<typeof MuseDriver>
++  | ProviderUsageReaderEnv<typeof AcpRegistryDriver>;
+ 
+ /** Order matters: aggregation keeps the first duplicate record. */
+ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+@@ -61,4 +62,5 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+   MuseDriver,
+   AntigravityDriver,
+   CursorDriver,
++  AcpRegistryDriver,
+ ];
+diff --git a/apps/server/src/usage/UsageService.ts b/apps/server/src/usage/UsageService.ts
+index 38ec39a8fbec8139e7a173736d106a0b8a55bd4a..124e3a8108af2014ef26e198da6ac467e55be42e 100644
+--- a/apps/server/src/usage/UsageService.ts
++++ b/apps/server/src/usage/UsageService.ts
+@@ -715,6 +715,13 @@ export const make = Effect.gen(function* () {
+         };
+         return instanceConfig;
+       }),
++    ).pipe(
++      Effect.map((instances) => {
++        const include = driver.usage?.includeInstance;
++        return include === undefined
++          ? instances
++          : instances.filter((instance) => include(instance.config));
++      }),
+     );
+   });
+ 
+diff --git a/apps/server/src/usage/usageAggregation.ts b/apps/server/src/usage/usageAggregation.ts
+index e7cd16df939c2ed0417869062e2adc6d760b8aca..6f5f17875d2db17fa9b5f31bc73109e44e51aea4 100644
+--- a/apps/server/src/usage/usageAggregation.ts
++++ b/apps/server/src/usage/usageAggregation.ts
+@@ -55,6 +55,7 @@ const HOUR_MS = 60 * 60 * 1000;
+ interface MutableBucket {
+   totals: { -readonly [K in keyof UsageTokenTotals]: number };
+   costUsd: number;
++  reportedCredits: number;
+   cacheSavingsUsd: number;
+   categoryCostUsd: UsageCategoryCost | null;
+   fastCostUsd: number;
+@@ -162,6 +163,7 @@ export interface PreAggregatedDayBucket {
+   readonly model: string;
+   readonly totals: UsageTokenTotals;
+   readonly costUsd: number;
++  readonly reportedCredits: number;
+   readonly cacheSavingsUsd: number;
+   readonly categoryCostUsd: UsageCategoryCost | null;
+   readonly fastCostUsd: number;
+@@ -232,6 +234,7 @@ export function preAggregateFileRecords(
+         bucket: {
+           totals: { ...EMPTY_TOTALS },
+           costUsd: 0,
++          reportedCredits: 0,
+           cacheSavingsUsd: 0,
+           categoryCostUsd: null,
+           fastCostUsd: 0,
+@@ -257,6 +260,7 @@ export function preAggregateFileRecords(
+       model,
+       totals: { ...bucket.totals },
+       costUsd: bucket.costUsd,
++      reportedCredits: bucket.reportedCredits,
+       cacheSavingsUsd: bucket.cacheSavingsUsd,
+       categoryCostUsd: bucket.categoryCostUsd,
+       fastCostUsd: bucket.fastCostUsd,
+@@ -291,6 +295,14 @@ function accumulateRecord(
+   totals.outputTokens += record.totals.outputTokens;
+   totals.reasoningTokens += record.totals.reasoningTokens;
+   bucket.costUsd += priced.costUsd;
++  if (
++    record.reportedCredits !== undefined &&
++    record.reportedCredits !== null &&
++    Number.isFinite(record.reportedCredits) &&
++    record.reportedCredits > 0
++  ) {
++    bucket.reportedCredits += record.reportedCredits;
++  }
+   if (priced.categoryCostUsd !== null) {
+     const sum = bucket.categoryCostUsd;
+     const add = priced.categoryCostUsd;
+@@ -337,6 +349,7 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
+     held.reportedCostUsd === null || copy.reportedCostUsd === null
+       ? (held.reportedCostUsd ?? copy.reportedCostUsd)
+       : Math.max(held.reportedCostUsd, copy.reportedCostUsd);
++  const reportedCredits = Math.max(held.reportedCredits ?? 0, copy.reportedCredits ?? 0);
+   const heldModelCalls = held.modelCalls ?? 0;
+   const copyModelCalls = copy.modelCalls ?? 0;
+   const modelCalls = Math.max(heldModelCalls, copyModelCalls);
+@@ -348,7 +361,8 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
+     b.reasoningTokens <= a.reasoningTokens &&
+     (copy.cacheCreation1hTokens ?? 0) <= (held.cacheCreation1hTokens ?? 0) &&
+     copyModelCalls <= heldModelCalls &&
+-    reportedCostUsd === held.reportedCostUsd
++    reportedCostUsd === held.reportedCostUsd &&
++    reportedCredits === (held.reportedCredits ?? 0)
+   ) {
+     return held;
+   }
+@@ -368,6 +382,7 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
+       reasoningTokens: Math.max(a.reasoningTokens, b.reasoningTokens),
+     },
+     reportedCostUsd,
++    ...(reportedCredits > 0 ? { reportedCredits } : {}),
+   };
+ }
+ 
+@@ -485,6 +500,7 @@ export class UsageAggregator {
+     totals.outputTokens += entry.totals.outputTokens;
+     totals.reasoningTokens += entry.totals.reasoningTokens;
+     bucket.costUsd += entry.costUsd;
++    bucket.reportedCredits += entry.reportedCredits;
+     if (entry.categoryCostUsd !== null) {
+       const sum = bucket.categoryCostUsd;
+       const add = entry.categoryCostUsd;
+@@ -579,6 +595,7 @@ export class UsageAggregator {
+       bucket = {
+         totals: { ...EMPTY_TOTALS },
+         costUsd: 0,
++        reportedCredits: 0,
+         cacheSavingsUsd: 0,
+         categoryCostUsd: null,
+         fastCostUsd: 0,
+@@ -620,6 +637,9 @@ export class UsageAggregator {
+         ...(sourcePath === "" ? {} : { sourcePath }),
+         totals: { ...bucket.totals },
+         costUsd: bucket.costUsd,
++        ...(bucket.reportedCredits > 0
++          ? { reportedCredits: roundUsd(bucket.reportedCredits) }
++          : {}),
+         cacheSavingsUsd: bucket.cacheSavingsUsd,
+         ...(category === null
+           ? {}
+diff --git a/apps/web/src/components/usage/usageProviders.ts b/apps/web/src/components/usage/usageProviders.ts
+index 402a3cdd63048a95bfc59624f64516f84b292293..476489b1ba06c89b72daac5f6860348e04b91ad1 100644
+--- a/apps/web/src/components/usage/usageProviders.ts
++++ b/apps/web/src/components/usage/usageProviders.ts
+@@ -51,6 +51,11 @@ export const PROVIDER_PRESENTATION = {
+     color: "#0866ff",
+     driverKind: ProviderDriverKind.make("muse"),
+   },
++  factory: {
++    label: "Factory Droid",
++    color: "#ea580c",
++    driverKind: ProviderDriverKind.make("acpRegistry"),
++  },
+ } satisfies Record<UsageProviderKind, UsageProviderPresentation>;
+ 
+ export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];
+diff --git a/docs/user/usage.md b/docs/user/usage.md
+index 000cf47bafb6f941e70a6f371476c4cba2dcb307..83b470654912e40c6edfd6a67f2a8a6866a56e43 100644
+--- a/docs/user/usage.md
++++ b/docs/user/usage.md
+@@ -7,12 +7,12 @@ Track token usage, cache hit rates, estimated API-equivalent costs, and pooled s
+ 
+ ## Understand your usage
+ 
+-Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, and Muse Code from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
++Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigravity, Pi, Muse Code, and Factory Droid from your selected environments. Estimates reflect API-equivalent rates (not your subscription bill); **Premium** shows Fast/Ultrafast surcharge, and **Other** shows unsplit provider-reported costs.
+ 
+ - **Usage access**: T3 Code reads an agent's local history only for agents you have turned on and allowed. The first time you open Usage, it asks which agents to include; change your answer per agent in **Settings → Providers → Usage access** (web/desktop). Grok Build, OpenCode Go, and Antigravity limits, Claude reset credits, and matching Claude limits to your account read the agent's sign-in, so they also wait for this permission.
+ - **Retention**: Servers keep scanned usage history for **92 days** by default (preserving Claude history after Claude's 30-day cleanup). Change `usageHistoryRetentionDays` in `<t3-home>/userdata/settings.json` (e.g. `365` or `"unlimited"`; views show up to 90 days).
+ - **Legacy Grok Build ACP**: Usage history stays visible for instances previously granted usage access.
+-- **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, and `XDG_DATA_HOME` (Muse). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
++- **Custom data directories**: Honors `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR`, `OPENCODE_DATA_DIR`, `ANTIGRAVITY_DATA_DIR`, `XDG_DATA_HOME` (Muse), and `FACTORY_HOME` (Factory Droid, the parent of `sessions/`). Use absolute or `~/` paths. Set `T3CODE_HOST_ID` to pin a container's host identity.
+ - **Exclusions**: Codex and Claude Code 2.0.63+ text-generation runs (titles, commits, PR text, review guides) are not included.
+ 
+ ## Custom model prices and filtering
+diff --git a/oxlint-plugin-t3code/rules/no-untranslated-copy.ts b/oxlint-plugin-t3code/rules/no-untranslated-copy.ts
+index b0180cab948228213dd6d221dc3bbf4862836023..c8dffcef78ab34d27fcb7dd25ded025ac74586e9 100644
+--- a/oxlint-plugin-t3code/rules/no-untranslated-copy.ts
++++ b/oxlint-plugin-t3code/rules/no-untranslated-copy.ts
+@@ -128,6 +128,8 @@ const PROPER_NOUNS = [
+   "Kiro",
+   "Pi",
+   "Muse Code",
++  "Factory Droid",
++  "Factory",
+   "OpenAI",
+   "OpenRouter",
+   "Anthropic",
+diff --git a/packages/contracts/src/usage.ts b/packages/contracts/src/usage.ts
+index 464d030fd53ded32ee0259fcce238c87d662b683..8a4ad4a9e2f9e0bbef1fc8e25bc9b9d257e64b23 100644
+--- a/packages/contracts/src/usage.ts
++++ b/packages/contracts/src/usage.ts
+@@ -22,6 +22,7 @@ export const UsageProviderKind = Schema.Literals([
+   "antigravity",
+   "pi",
+   "muse",
++  "factory",
+ ]);
+ export type UsageProviderKind = typeof UsageProviderKind.Type;
+ 
+@@ -74,6 +75,8 @@ export const UsageBucket = Schema.Struct({
+   unpricedRecords: NonNegativeInt,
+   /** Absent from older servers; merges then estimate it from the unpriced record share. */
+   unpricedTokens: Schema.optional(NonNegativeInt),
++  /** Provider-native credits billed for this bucket, when the provider reports them. */
++  reportedCredits: Schema.optional(Schema.Number),
+   sessions: NonNegativeInt,
+ });
+ export type UsageBucket = typeof UsageBucket.Type;
+diff --git a/packages/provider-acp-registry/src/server/driver.ts b/packages/provider-acp-registry/src/server/driver.ts
+index 9b346c7db997461eee815609fa536bcfc139eac2..e13a763ad188177e76ea35df8a53730acb86aaad 100644
+--- a/packages/provider-acp-registry/src/server/driver.ts
++++ b/packages/provider-acp-registry/src/server/driver.ts
+@@ -66,6 +66,7 @@ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
+ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+ import * as AcpRegistryAuth from "./auth.ts";
+ import * as AcpRegistryAuthenticationState from "./authenticationState.ts";
++import { factoryUsageReader, type FactoryUsageReaderEnv } from "./factoryUsage.ts";
+ import {
+   acpRegistryCurrentModelOptions,
+   acpRegistryModelsToDiscover,
+@@ -611,9 +612,14 @@ const checkAcpRegistryProviderReadiness = Effect.fn("AcpRegistryDriver.checkProv
+ export type AcpRegistryDriverEnv =
+   | AcpRegistryAdapterV2DriverEnv
+   | Digest.Digest
+-  | ProviderHost.ProviderHost;
++  | ProviderHost.ProviderHost
++  | FactoryUsageReaderEnv;
+ 
+-export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
++export const AcpRegistryDriver: ProviderDriver<
++  AcpRegistrySettings,
++  AcpRegistryDriverEnv,
++  FactoryUsageReaderEnv
++> = {
+   driverKind: DRIVER_KIND,
+   metadata: {
+     displayName: "ACP Registry",
+@@ -623,6 +629,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
+   },
+   configSchema: AcpRegistrySettings,
+   defaultConfig: () => decodeSettings({}),
++  usage: factoryUsageReader,
+   create: Effect.fn("AcpRegistryDriver.create")(function* ({
+     instanceId,
+     displayName,
+diff --git a/packages/provider-acp-registry/src/server/factoryUsage.ts b/packages/provider-acp-registry/src/server/factoryUsage.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..24ada681a31597da3cc1be69e1cf860d711174f7
+--- /dev/null
++++ b/packages/provider-acp-registry/src/server/factoryUsage.ts
+@@ -0,0 +1,253 @@
++import { UsageReadError } from "@t3tools/contracts";
++import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
++import {
++  parseTimestampMs,
++  tokenCount,
++  totalTokens,
++  type ProviderUsageReader,
++  type UsageRecord,
++} from "@t3tools/provider-core/server/usage";
++import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Effect from "effect/Effect";
++import * as FileSystem from "effect/FileSystem";
++import * as Option from "effect/Option";
++import * as Path from "effect/Path";
++import * as Schema from "effect/Schema";
++
++import type { AcpRegistrySettings } from "../settings.ts";
++
++const FactoryModelUsage = Schema.Struct({
++  inputTokens: Schema.optional(Schema.Unknown),
++  outputTokens: Schema.optional(Schema.Unknown),
++  cacheReadTokens: Schema.optional(Schema.Unknown),
++  cacheCreationTokens: Schema.optional(Schema.Unknown),
++  thinkingTokens: Schema.optional(Schema.Unknown),
++  factoryCredits: Schema.optional(Schema.Unknown),
++});
++const FactoryTokenUsage = Schema.Struct({
++  inputTokens: Schema.optional(Schema.Unknown),
++  outputTokens: Schema.optional(Schema.Unknown),
++  cacheReadTokens: Schema.optional(Schema.Unknown),
++  cacheCreationTokens: Schema.optional(Schema.Unknown),
++  thinkingTokens: Schema.optional(Schema.Unknown),
++  factoryCredits: Schema.optional(Schema.Unknown),
++  byModel: Schema.optional(Schema.Unknown),
++});
++const FactorySessionSettings = Schema.Struct({
++  model: Schema.optional(Schema.String),
++  providerLockTimestamp: Schema.optional(Schema.String),
++  callingSessionId: Schema.optional(Schema.String),
++  subagent: Schema.optional(Schema.Unknown),
++  tokenUsage: Schema.optional(FactoryTokenUsage),
++});
++const decodeSettings = Schema.decodeUnknownOption(Schema.fromJsonString(FactorySessionSettings));
++const decodeModelUsage = Schema.decodeUnknownOption(FactoryModelUsage);
++
++export const isFactoryDroidInstance = (config: AcpRegistrySettings | undefined): boolean => {
++  if (config === undefined) return false;
++  if (config.agentId === "factory-droid") return true;
++  return (
++    config.source === "local" &&
++    /^(?:factory-)?droid(\.exe|\.cmd)?$/i.test(config.commandPath.split(/[\\/]/).pop() ?? "")
++  );
++};
++
++const collectSettingsFiles = Effect.fn("factoryUsageReader.collectSettingsFiles")(function* (
++  directory: string,
++) {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const files: string[] = [];
++  const pending = [directory];
++  while (pending.length > 0) {
++    const current = pending.pop();
++    if (current === undefined) break;
++    const names = yield* fileSystem
++      .readDirectory(current)
++      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
++    for (const name of names) {
++      const candidate = path.join(current, name);
++      const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
++      if (Option.isNone(info)) continue;
++      if (info.value.type === "Directory") {
++        pending.push(candidate);
++        continue;
++      }
++      if (info.value.type === "File" && name.endsWith(".settings.json")) files.push(candidate);
++    }
++  }
++  return files;
++});
++
++function sessionIdFromPath(filePath: string, path: Path.Path): string {
++  const name = path.basename(filePath);
++  return name.endsWith(".settings.json") ? name.slice(0, -".settings.json".length) : name;
++}
++
++function creditCount(value: unknown): number {
++  return typeof value === "number" && Number.isFinite(value) && value > 0
++    ? Math.trunc(value)
++    : 0;
++}
++
++function factoryRecord(input: {
++  readonly model: string;
++  readonly usage: typeof FactoryTokenUsage.Type;
++  readonly timestampMs: number;
++  readonly sessionId: string;
++  readonly dedupeSuffix: string;
++}): UsageRecord | undefined {
++  const reasoningTokens = tokenCount(input.usage.thinkingTokens);
++  const totals = {
++    uncachedInputTokens: tokenCount(input.usage.inputTokens),
++    cachedInputTokens: tokenCount(input.usage.cacheReadTokens),
++    cacheCreationTokens: tokenCount(input.usage.cacheCreationTokens),
++    // Factory reports output and thinking separately; T3's output total includes reasoning.
++    outputTokens: tokenCount(input.usage.outputTokens) + reasoningTokens,
++    reasoningTokens,
++  };
++  const credits = creditCount(input.usage.factoryCredits);
++  if (totalTokens(totals) === 0 && credits === 0) return undefined;
++  return {
++    provider: "factory",
++    timestampMs: input.timestampMs,
++    model: input.model.trim() || "factory-unknown",
++    sessionId: input.sessionId,
++    totals,
++    reportedCostUsd: null,
++    ...(credits > 0 ? { reportedCredits: credits } : {}),
++    speed: "standard",
++    dedupeKey: `factory:${input.sessionId}${input.dedupeSuffix}`,
++  };
++}
++
++function byModelUsage(value: unknown): ReadonlyArray<{ readonly model: string; readonly usage: typeof FactoryTokenUsage.Type }> | undefined {
++  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
++  const records: Array<{ readonly model: string; readonly usage: typeof FactoryTokenUsage.Type }> =
++    [];
++  for (const [model, raw] of Object.entries(value)) {
++    const decoded = decodeModelUsage(raw);
++    if (Option.isSome(decoded)) records.push({ model, usage: decoded.value });
++  }
++  return records.length > 0 ? records : undefined;
++}
++
++const readFactoryRecords = Effect.fn("factoryUsageReader.readFactoryRecords")(function* (
++  filePath: string,
++) {
++  const fileSystem = yield* FileSystem.FileSystem;
++  const path = yield* Path.Path;
++  const raw = yield* fileSystem.readFileString(filePath).pipe(Effect.option);
++  if (Option.isNone(raw)) return { malformed: true as const };
++  const decoded = decodeSettings(raw.value);
++  if (Option.isNone(decoded)) return { malformed: true as const };
++  const settings = decoded.value;
++  // Subagent sessions duplicate their parent's usage in `inclusiveTokenUsage`; only
++  // exclusive `tokenUsage` from top-level sessions is counted.
++  if (settings.callingSessionId !== undefined || settings.subagent !== undefined) {
++    return { records: [] as const };
++  }
++  const usage = settings.tokenUsage;
++  if (usage === undefined) return { records: [] as const };
++  const info = yield* fileSystem.stat(filePath).pipe(Effect.option);
++  const timestampMs =
++    parseTimestampMs(settings.providerLockTimestamp) ??
++    (Option.isNone(info) ? undefined : Option.getOrUndefined(info.value.mtime)?.getTime());
++  if (timestampMs === undefined) return { records: [] as const };
++  const sessionId = sessionIdFromPath(filePath, path);
++  const models = byModelUsage(usage.byModel);
++  if (models !== undefined) {
++    return {
++      records: models.flatMap(({ model, usage: modelUsage }) => {
++        const record = factoryRecord({
++          model,
++          usage: modelUsage,
++          timestampMs,
++          sessionId,
++          dedupeSuffix: `:${model}`,
++        });
++        return record === undefined ? [] : [record];
++      }),
++    };
++  }
++  const record = factoryRecord({
++    model: settings.model ?? "",
++    usage,
++    timestampMs,
++    sessionId,
++    dedupeSuffix: "",
++  });
++  return { records: record === undefined ? [] : [record] };
++});
++
++function resolveFactorySessionsDir(
++  environment: NodeJS.ProcessEnv,
++  home: string,
++  path: Path.Path,
++): string {
++  const configured = environment["FACTORY_HOME"];
++  const root = configured ? expandHomePath(configured, home) : path.join(home, ".factory");
++  return path.join(root, "sessions");
++}
++
++export type FactoryUsageReaderEnv = FileSystem.FileSystem | Path.Path;
++
++export const factoryUsageReader: ProviderUsageReader<AcpRegistrySettings, FactoryUsageReaderEnv> = {
++  kind: "scan",
++  provider: "factory",
++  includeInstance: isFactoryDroidInstance,
++  scan: Effect.fn("factoryUsageReader.scan")(
++    function* ({ instances, windowStartMs, retentionCutoffMs }) {
++      const fileSystem = yield* FileSystem.FileSystem;
++      const path = yield* Path.Path;
++      const home = yield* HostProcess.HomeDirectory;
++      const directories = new Set<string>();
++      for (const { config, environment } of instances) {
++        if (!isFactoryDroidInstance(config)) continue;
++        const sessions = resolveFactorySessionsDir(environment, home, path);
++        directories.add(
++          yield* fileSystem.realPath(sessions).pipe(Effect.orElseSucceed(() => sessions)),
++        );
++      }
++      const cutoffMs = Math.max(windowStartMs, retentionCutoffMs);
++
++      return yield* Effect.forEach(directories, (dir) =>
++        Effect.gen(function* () {
++          if (!(yield* fileSystem.exists(dir).pipe(Effect.orElseSucceed(() => false)))) {
++            return { dir, files: null, status: "missing" as const };
++          }
++          const info = yield* fileSystem.stat(dir).pipe(Effect.option);
++          if (Option.isNone(info) || info.value.type !== "Directory") {
++            return { dir, files: null, status: "missing" as const };
++          }
++          const settingsFiles = (yield* collectSettingsFiles(dir)).toSorted();
++          const files: Array<{ path: string; records: UsageRecord[] }> = [];
++          let malformed = 0;
++          for (const filePath of settingsFiles) {
++            const parsed = yield* readFactoryRecords(filePath);
++            if ("malformed" in parsed) {
++              malformed += 1;
++              continue;
++            }
++            const records = parsed.records.filter((record) => record.timestampMs >= cutoffMs);
++            files.push({ path: filePath, records: [...records] });
++          }
++          return {
++            dir,
++            files,
++            status: malformed > 0 ? ("partial" as const) : ("ok" as const),
++            ...(malformed > 0 ? { message: "Some Factory Droid history could not be read." } : {}),
++          };
++        }),
++      );
++    },
++    Effect.mapError(
++      (cause) =>
++        new UsageReadError({
++          reason: "scanFailed",
++          detail: "Factory Droid history could not be read.",
++          cause,
++        }),
++    ),
++  ),
++};
+diff --git a/packages/provider-core/src/server/usage.ts b/packages/provider-core/src/server/usage.ts
+index 5e899d6d552ae3142f6fb3d5ae28d18a94388526..ccde58bd6e508250c667b565f099b5c2bce3e96e 100644
+--- a/packages/provider-core/src/server/usage.ts
++++ b/packages/provider-core/src/server/usage.ts
+@@ -21,6 +21,8 @@ export interface UsageRecord {
+   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
+   readonly cacheCreation1hTokens?: number;
+   readonly reportedCostUsd: number | null;
++  /** Provider-native credits billed for this record, when the provider reports them. */
++  readonly reportedCredits?: number | null;
+   readonly speed: UsageSpeed;
+   /** Number of underlying model requests summed into a turn summary when > 1. */
+   readonly modelCalls?: number;
+@@ -121,35 +123,42 @@ interface ProviderUsageRateModel {
+   readonly rateModel?: (model: string) => string;
+ }
+ 
++interface ProviderUsageInstanceFilter<Config> {
++  /** When set, only matching instances ask for usage access and contribute scans. */
++  readonly includeInstance?: (config: Config | undefined) => boolean;
++}
++
+ export type ProviderUsageReader<Config, R> =
+-  | (ProviderUsageRateModel & {
+-      readonly kind: "transcripts";
+-      readonly provider: UsageProviderKind;
+-      readonly format: TranscriptUsageFormat<unknown>;
+-      readonly resolveServiceTiers?: (
+-        records: readonly UsageRecord[],
+-      ) => Effect.Effect<ReadonlyMap<UsageRecord, UsageSpeed>, never, R>;
+-      /** A `refreshing` entry is not scanned; it reports its source as still being located. */
+-      readonly directories: (
+-        instance: ProviderUsageInstance<Config>,
+-        options: { readonly awaitRefresh: boolean },
+-      ) => Effect.Effect<
+-        ReadonlyArray<{
+-          readonly dir: string;
+-          readonly fileName?: string;
+-          readonly refreshing?: true;
+-        }>,
+-        never,
+-        R
+-      >;
+-    })
+-  | (ProviderUsageRateModel & {
+-      readonly kind: "scan";
+-      readonly provider: UsageProviderKind;
+-      /** Fails only when the whole usage read cannot go on; an unreadable source is a status. */
+-      readonly scan: (
+-        input: ProviderUsageScanInput<Config>,
+-      ) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError, R>;
+-      /** Flushes any debounced disk cache associated with this scan reader. */
+-      readonly awaitPersisted?: (stateDir: string) => Effect.Effect<void, never, R>;
+-    });
++  | (ProviderUsageRateModel &
++      ProviderUsageInstanceFilter<Config> & {
++        readonly kind: "transcripts";
++        readonly provider: UsageProviderKind;
++        readonly format: TranscriptUsageFormat<unknown>;
++        readonly resolveServiceTiers?: (
++          records: readonly UsageRecord[],
++        ) => Effect.Effect<ReadonlyMap<UsageRecord, UsageSpeed>, never, R>;
++        /** A `refreshing` entry is not scanned; it reports its source as still being located. */
++        readonly directories: (
++          instance: ProviderUsageInstance<Config>,
++          options: { readonly awaitRefresh: boolean },
++        ) => Effect.Effect<
++          ReadonlyArray<{
++            readonly dir: string;
++            readonly fileName?: string;
++            readonly refreshing?: true;
++          }>,
++          never,
++          R
++        >;
++      })
++  | (ProviderUsageRateModel &
++      ProviderUsageInstanceFilter<Config> & {
++        readonly kind: "scan";
++        readonly provider: UsageProviderKind;
++        /** Fails only when the whole usage read cannot go on; an unreadable source is a status. */
++        readonly scan: (
++          input: ProviderUsageScanInput<Config>,
++        ) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError, R>;
++        /** Flushes any debounced disk cache associated with this scan reader. */
++        readonly awaitPersisted?: (stateDir: string) => Effect.Effect<void, never, R>;
++      });

@@ -1,0 +1,20 @@
+[Unit]
+Description=Factory Droid quota bridge for T3 Code
+Documentation=https://t3.codes/docs/usage#connect-an-http-quota-source
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node %h/.local/share/factory-droid-quota/factory-quota-bridge.mjs
+WorkingDirectory=%h
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/factory-droid-quota.env
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

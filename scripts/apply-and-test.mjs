@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+import {
+  REPO_ROOT,
+  computePatchState,
+  loadCatalog,
+  parseArgs,
+  readJson,
+  sha256File,
+  writeJson,
+} from "./lib/catalog.mjs";
+
+function run(command, args, options = {}) {
+  const result = NodeChildProcess.spawnSync(command, args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", ...options.env },
+    ...options,
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function copyTree(source, destination) {
+  if (!NodeFS.existsSync(source)) return;
+  for (const entry of NodeFS.readdirSync(source, { withFileTypes: true })) {
+    const from = NodePath.join(source, entry.name);
+    const to = NodePath.join(destination, entry.name);
+    if (entry.isDirectory()) {
+      NodeFS.mkdirSync(to, { recursive: true });
+      copyTree(from, to);
+    } else if (entry.isFile()) {
+      NodeFS.mkdirSync(NodePath.dirname(to), { recursive: true });
+      NodeFS.copyFileSync(from, to);
+    }
+  }
+}
+
+function installBehavioralTests(catalog, upstreamDir) {
+  copyTree(NodePath.join(catalog.repoRoot, "tests/upstream"), upstreamDir);
+}
+
+function runTests(upstreamDir, testFiles, label) {
+  const missing = testFiles.filter((file) => !NodeFS.existsSync(NodePath.join(upstreamDir, file)));
+  if (missing.length > 0) {
+    return {
+      status: 1,
+      stdout: "",
+      stderr: `Missing behavioral test file(s): ${missing.join(", ")}`,
+    };
+  }
+  const vp = NodePath.join(upstreamDir, "node_modules", ".bin", "vp");
+  if (!NodeFS.existsSync(vp)) {
+    throw new Error(`Upstream dependencies are not installed (missing ${vp}). Run vp install first.`);
+  }
+  const result = run(vp, ["test", "run", ...testFiles, "--reporter=dot"], {
+    cwd: upstreamDir,
+  });
+  if (result.status !== 0 && process.env.DEBUG_TESTS === "1") {
+    process.stderr.write(`--- ${label} failed ---\n${result.stdout}\n${result.stderr}\n`);
+  }
+  return result;
+}
+
+function outputTail(result) {
+  const text = `${result.stdout}\n${result.stderr}`
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .slice(-80)
+    .join("\n");
+  return text;
+}
+
+export function applyAndTest({
+  repoRoot = REPO_ROOT,
+  upstreamDir,
+  tag,
+  output,
+}) {
+  const catalog = loadCatalog(repoRoot);
+  if (!NodeFS.existsSync(NodePath.join(upstreamDir, ".git"))) {
+    throw new Error(`${upstreamDir} is not a Git checkout of upstream T3 Code.`);
+  }
+  const dirtyTrackedBefore = run("git", ["diff", "--quiet", "--ignore-submodules"], {
+    cwd: upstreamDir,
+  });
+  if (dirtyTrackedBefore.status !== 0) {
+    throw new Error(`Upstream checkout ${upstreamDir} has uncommitted tracked changes.`);
+  }
+  const upstreamCommit = run("git", ["rev-parse", "HEAD"], { cwd: upstreamDir }).stdout.trim();
+  const patchState = computePatchState(catalog);
+  installBehavioralTests(catalog, upstreamDir);
+
+  const appliedPatches = [];
+  const skippedPatches = [];
+  const appliedPatchDetails = [];
+  const skippedPatchDetails = [];
+
+  for (const patch of catalog.patches) {
+    const tests = patch.tests ?? [];
+    if (patch.alwaysApply !== true) {
+      const stockCheck = runTests(upstreamDir, tests, `stock check ${patch.id}`);
+      if (stockCheck.status === 0) {
+        console.log(`[patch] skip ${patch.id}: behavioral tests already pass on upstream`);
+        skippedPatches.push(patch.id);
+        skippedPatchDetails.push({
+          id: patch.id,
+          reason: "behavioral tests pass on upstream without this patch",
+        });
+        continue;
+      }
+      console.log(`[patch] ${patch.id}: upstream lacks the behavior; applying`);
+    } else {
+      console.log(`[patch] ${patch.id}: distribution patch; applying`);
+    }
+
+    const applyResult = run(
+      "git",
+      ["apply", "--3way", "--whitespace=nowarn", patch.absoluteFile],
+      { cwd: upstreamDir },
+    );
+    if (applyResult.status !== 0) {
+      throw new Error(
+        `Failed to apply ${patch.id} with git apply --3way:\n${outputTail(applyResult)}`,
+      );
+    }
+    if (tests.length > 0) {
+      const afterApply = runTests(upstreamDir, tests, `post-apply check ${patch.id}`);
+      if (afterApply.status !== 0) {
+        throw new Error(
+          `Behavioral tests for ${patch.id} failed after applying the patch:\n${outputTail(afterApply)}`,
+        );
+      }
+    }
+    appliedPatches.push(patch.id);
+    appliedPatchDetails.push({
+      id: patch.id,
+      sha256: sha256File(patch.absoluteFile),
+      baseCommit: patch.baseCommit,
+      issues: patch.issues,
+    });
+    console.log(`[patch] ${patch.id}: applied and behavioral tests passed`);
+  }
+
+  const focusedPath = NodePath.join(repoRoot, "tests/upstream-focused.json");
+  const focused = NodeFS.existsSync(focusedPath)
+    ? readJson(focusedPath).filter((file) => NodeFS.existsSync(NodePath.join(upstreamDir, file)))
+    : [];
+  const regressionFiles = catalog.patches.flatMap((patch) => patch.tests ?? []);
+  const finalFiles = [...new Set([...regressionFiles, ...focused])];
+  if (finalFiles.length > 0) {
+    console.log(`[test] running ${finalFiles.length} regression and focused upstream test files`);
+    const finalCheck = runTests(upstreamDir, finalFiles, "final regression suite");
+    if (finalCheck.status !== 0) {
+      throw new Error(`Final regression suite failed:\n${outputTail(finalCheck)}`);
+    }
+  }
+
+  const result = {
+    upstreamTag: tag,
+    upstreamCommit,
+    patchRevision: patchState.patchRevision,
+    patchHash: patchState.patchHash,
+    appliedPatches,
+    skippedPatches,
+    appliedPatchDetails,
+    skippedPatchDetails,
+    tests: {
+      stockSupersededPatches: skippedPatches,
+      finalTestFiles: finalFiles,
+    },
+  };
+  if (output) writeJson(output, result);
+  return result;
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url));
+if (isMain) {
+  try {
+    const args = parseArgs();
+    if (args.help || !args.upstream || !args.tag) {
+      console.error(
+        "usage: node scripts/apply-and-test.mjs --upstream <dir> --tag <upstream-tag> [--output <json>]",
+      );
+      process.exit(args.help ? 0 : 2);
+    }
+    const result = applyAndTest({
+      upstreamDir: NodePath.resolve(args.upstream),
+      tag: args.tag,
+      output: args.output ? NodePath.resolve(args.output) : undefined,
+    });
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}

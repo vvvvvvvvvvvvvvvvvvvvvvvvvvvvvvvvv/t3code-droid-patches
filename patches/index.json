@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "repository": "https://github.com/pingdotgg/t3code.git",
+    "owner": "pingdotgg",
+    "name": "t3code"
+  },
+  "releaseBaseUrl": "https://github.com/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/t3code-droid-patches/releases/download",
+  "patches": [
+    {
+      "id": "0001-droid-background-continuation",
+      "file": "patches/0001-droid-background-continuation.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "#33186",
+        "#33194"
+      ],
+      "summary": "Continue Factory Droid when a background Task or Execute command finishes after end_turn.",
+      "tests": [
+        "apps/server/src/orchestration-v2/Adapters/droidPatches.continuation.test.ts"
+      ]
+    },
+    {
+      "id": "0002-droid-reasoning-effort-discovery",
+      "file": "patches/0002-droid-reasoning-effort-discovery.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "#55694"
+      ],
+      "summary": "Read Factory Droid per-model reasoning levels and defaults from _meta.factory on initial discovery.",
+      "tests": [
+        "packages/provider-acp-registry/src/server/droidPatches.reasoning.test.ts"
+      ]
+    },
+    {
+      "id": "0003-droid-skill-classification",
+      "file": "patches/0003-droid-skill-classification.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "#27108"
+      ],
+      "summary": "Expose Factory Droid's unprefixed advertised skills in the $ picker and rewrite $skill to its native /command.",
+      "tests": [
+        "packages/provider-acp-registry/src/server/droidPatches.skills.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/droidPatches.skills.test.ts"
+      ]
+    },
+    {
+      "id": "0004-droid-inline-html-artifacts",
+      "file": "patches/0004-droid-inline-html-artifacts.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "#38551"
+      ],
+      "summary": "Project Factory Droid html_render calls inline, including {text} result envelopes and unnamed calls.",
+      "tests": [
+        "apps/server/src/orchestration-v2/Adapters/droidPatches.html.test.ts"
+      ]
+    },
+    {
+      "id": "0005-droid-usage-telemetry",
+      "file": "patches/0005-droid-usage-telemetry.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "#48268",
+        "#32083"
+      ],
+      "summary": "Scan Factory Droid local session history for tokens, credits and per-model usage, with context telemetry verified by the adapter tests.",
+      "tests": [
+        "packages/provider-acp-registry/src/server/droidPatches.telemetry.test.ts",
+        "apps/server/src/usage/droidPatches.telemetry.test.ts"
+      ]
+    },
+    {
+      "id": "0006-droid-update-safety",
+      "file": "patches/0006-droid-update-safety.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "distribution"
+      ],
+      "summary": "Keep patched servers on the patch release mirror, discover releases through its channel feed, reject stock cached runtimes, verify release manifests and order same-version patch revisions.",
+      "alwaysApply": true,
+      "tests": [
+        "apps/server/src/cloud/droidPatches.update.test.ts",
+        "apps/server/src/cloud/droidPatches.pinnedRuntime.test.ts"
+      ]
+    }
+  ]
+}
