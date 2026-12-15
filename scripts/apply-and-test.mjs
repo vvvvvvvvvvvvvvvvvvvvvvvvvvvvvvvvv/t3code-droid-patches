@@ -83,6 +83,8 @@ export function applyAndTest({
   upstreamDir,
   tag,
   output,
+  applyOnly = false,
+  expectManifest,
 }) {
   const catalog = loadCatalog(repoRoot);
   if (!NodeFS.existsSync(NodePath.join(upstreamDir, ".git"))) {
@@ -96,7 +98,36 @@ export function applyAndTest({
   }
   const upstreamCommit = run("git", ["rev-parse", "HEAD"], { cwd: upstreamDir }).stdout.trim();
   const patchState = computePatchState(catalog);
-  installBehavioralTests(catalog, upstreamDir);
+
+  let expectedAppliedPatchIds;
+  if (applyOnly) {
+    if (!expectManifest) {
+      throw new Error("--apply-only requires --expect-manifest <manifest-partial.json>.");
+    }
+    const manifest = readJson(expectManifest);
+    if (manifest.patchHash !== patchState.patchHash) {
+      throw new Error(
+        `Prepared manifest patchHash ${manifest.patchHash} does not match current patch hash ${patchState.patchHash}.`,
+      );
+    }
+    if (!Array.isArray(manifest.appliedPatches)) {
+      throw new Error("Prepared manifest is missing appliedPatches.");
+    }
+    const catalogIds = new Set(catalog.patches.map((patch) => patch.id));
+    for (const id of manifest.appliedPatches) {
+      if (!catalogIds.has(id)) {
+        throw new Error(`Prepared manifest names unknown patch ${id}.`);
+      }
+    }
+    expectedAppliedPatchIds = new Set(manifest.appliedPatches);
+    for (const patch of catalog.patches) {
+      if (patch.alwaysApply === true && !expectedAppliedPatchIds.has(patch.id)) {
+        throw new Error(`Prepared manifest skipped alwaysApply patch ${patch.id}.`);
+      }
+    }
+  } else {
+    installBehavioralTests(catalog, upstreamDir);
+  }
 
   const appliedPatches = [];
   const skippedPatches = [];
@@ -105,7 +136,18 @@ export function applyAndTest({
 
   for (const patch of catalog.patches) {
     const tests = patch.tests ?? [];
-    if (patch.alwaysApply !== true) {
+    if (applyOnly) {
+      if (!expectedAppliedPatchIds.has(patch.id)) {
+        console.log(`[patch] skip ${patch.id}: skipped by prepared manifest`);
+        skippedPatches.push(patch.id);
+        skippedPatchDetails.push({
+          id: patch.id,
+          reason: "skipped by prepared manifest",
+        });
+        continue;
+      }
+      console.log(`[patch] ${patch.id}: applying from prepared patch plan`);
+    } else if (patch.alwaysApply !== true) {
       const stockCheck = runTests(upstreamDir, tests, `stock check ${patch.id}`);
       if (stockCheck.status === 0) {
         console.log(`[patch] skip ${patch.id}: behavioral tests already pass on upstream`);
@@ -131,7 +173,7 @@ export function applyAndTest({
         `Failed to apply ${patch.id} with git apply --3way:\n${outputTail(applyResult)}`,
       );
     }
-    if (tests.length > 0) {
+    if (!applyOnly && tests.length > 0) {
       const afterApply = runTests(upstreamDir, tests, `post-apply check ${patch.id}`);
       if (afterApply.status !== 0) {
         throw new Error(
@@ -146,32 +188,39 @@ export function applyAndTest({
       baseCommit: patch.baseCommit,
       issues: patch.issues,
     });
-    console.log(`[patch] ${patch.id}: applied and behavioral tests passed`);
+    console.log(
+      applyOnly
+        ? `[patch] ${patch.id}: applied`
+        : `[patch] ${patch.id}: applied and behavioral tests passed`,
+    );
   }
 
-  const focusedPath = NodePath.join(repoRoot, "tests/upstream-focused.json");
-  const focusedConfigured = NodeFS.existsSync(focusedPath) ? readJson(focusedPath) : [];
-  const focused = focusedConfigured.map((file) => {
-    if (NodeFS.existsSync(NodePath.join(upstreamDir, file))) return file;
-    // Upstream renamed V2 ACP adapter test files to versionless names. Keep the
-    // configured suites running by resolving the renamed counterpart instead of
-    // silently dropping coverage when an upstream rename lands.
-    const versionless = file.replace(/(^|\/)([^/]+?)V2(\.test\.ts)$/, "$1$2$3");
-    if (versionless !== file && NodeFS.existsSync(NodePath.join(upstreamDir, versionless))) {
-      console.log(`[test] using renamed upstream test ${versionless} for ${file}`);
-      return versionless;
-    }
-    throw new Error(
-      `Focused upstream test ${file} is missing and no renamed counterpart was found. Update tests/upstream-focused.json for the current upstream layout.`,
-    );
-  });
-  const regressionFiles = catalog.patches.flatMap((patch) => patch.tests ?? []);
-  const finalFiles = [...new Set([...regressionFiles, ...focused])];
-  if (finalFiles.length > 0) {
-    console.log(`[test] running ${finalFiles.length} regression and focused upstream test files`);
-    const finalCheck = runTests(upstreamDir, finalFiles, "final regression suite");
-    if (finalCheck.status !== 0) {
-      throw new Error(`Final regression suite failed:\n${outputTail(finalCheck)}`);
+  let finalFiles = [];
+  if (!applyOnly) {
+    const focusedPath = NodePath.join(repoRoot, "tests/upstream-focused.json");
+    const focusedConfigured = NodeFS.existsSync(focusedPath) ? readJson(focusedPath) : [];
+    const focused = focusedConfigured.map((file) => {
+      if (NodeFS.existsSync(NodePath.join(upstreamDir, file))) return file;
+      // Upstream renamed V2 ACP adapter test files to versionless names. Keep the
+      // configured suites running by resolving the renamed counterpart instead of
+      // silently dropping coverage when an upstream rename lands.
+      const versionless = file.replace(/(^|\/)([^/]+?)V2(\.test\.ts)$/, "$1$2$3");
+      if (versionless !== file && NodeFS.existsSync(NodePath.join(upstreamDir, versionless))) {
+        console.log(`[test] using renamed upstream test ${versionless} for ${file}`);
+        return versionless;
+      }
+      throw new Error(
+        `Focused upstream test ${file} is missing and no renamed counterpart was found. Update tests/upstream-focused.json for the current upstream layout.`,
+      );
+    });
+    const regressionFiles = catalog.patches.flatMap((patch) => patch.tests ?? []);
+    finalFiles = [...new Set([...regressionFiles, ...focused])];
+    if (finalFiles.length > 0) {
+      console.log(`[test] running ${finalFiles.length} regression and focused upstream test files`);
+      const finalCheck = runTests(upstreamDir, finalFiles, "final regression suite");
+      if (finalCheck.status !== 0) {
+        throw new Error(`Final regression suite failed:\n${outputTail(finalCheck)}`);
+      }
     }
   }
 
@@ -201,14 +250,23 @@ if (isMain) {
     const args = parseArgs();
     if (args.help || !args.upstream || !args.tag) {
       console.error(
-        "usage: node scripts/apply-and-test.mjs --upstream <dir> --tag <upstream-tag> [--output <json>]",
+        "usage: node scripts/apply-and-test.mjs --upstream <dir> --tag <upstream-tag> [--output <json>] [--apply-only --expect-manifest <manifest-partial.json>]",
       );
       process.exit(args.help ? 0 : 2);
+    }
+    const applyOnly = args["apply-only"] === true;
+    const expectManifest = args["expect-manifest"]
+      ? NodePath.resolve(args["expect-manifest"])
+      : undefined;
+    if (args["expect-manifest"] && !applyOnly) {
+      throw new Error("--expect-manifest is only valid with --apply-only.");
     }
     const result = applyAndTest({
       upstreamDir: NodePath.resolve(args.upstream),
       tag: args.tag,
       output: args.output ? NodePath.resolve(args.output) : undefined,
+      applyOnly,
+      expectManifest,
     });
     console.log(JSON.stringify(result));
   } catch (error) {

@@ -1,0 +1,383 @@
+name: Full upstream validation
+
+on:
+  workflow_call:
+    inputs:
+      upstream_tag:
+        description: "Upstream tag to validate with the Factory Droid patch catalog applied"
+        required: true
+        type: string
+      upstream_commit:
+        description: "Expected upstream commit (optional; checked when supplied)"
+        required: false
+        default: ""
+        type: string
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Upstream tag to validate with the Factory Droid patch catalog applied"
+        required: true
+        type: string
+      upstream_commit:
+        description: "Expected upstream commit (optional; checked when supplied)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare patched upstream ${{ inputs.upstream_tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Prepare upstream checkout
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          node scripts/prepare-upstream.mjs \
+            --directory upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output upstream.json
+          if [[ -n "${UPSTREAM_COMMIT:-}" ]]; then
+            test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
+          fi
+
+      - name: Install filtered upstream dependencies
+        working-directory: upstream
+        run: |
+          vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
+
+      - name: Apply independent patches and run behavioral regressions
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output manifest-partial.json
+
+      - name: Upload prepared patch manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifest-partial-${{ inputs.upstream_tag }}
+          path: manifest-partial.json
+          retention-days: 7
+
+  quality:
+    name: Full quality checks ${{ inputs.upstream_tag }}
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Prepare upstream checkout
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          node scripts/prepare-upstream.mjs \
+            --directory upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output upstream.json
+          if [[ -n "${UPSTREAM_COMMIT:-}" ]]; then
+            test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
+          fi
+
+      - name: Download prepared patch manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-partial-${{ inputs.upstream_tag }}
+
+      - name: Install upstream dependencies
+        working-directory: upstream
+        run: vp install
+
+      - name: Apply independent patches
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --expect-manifest manifest-partial.json \
+            --apply-only
+
+      - name: Ensure Electron runtime is installed
+        working-directory: upstream
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Run full upstream quality check
+        working-directory: upstream
+        run: vp run check
+
+  packages:
+    name: Full package tests ${{ inputs.upstream_tag }}
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Prepare upstream checkout
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          node scripts/prepare-upstream.mjs \
+            --directory upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output upstream.json
+          if [[ -n "${UPSTREAM_COMMIT:-}" ]]; then
+            test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
+          fi
+
+      - name: Download prepared patch manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-partial-${{ inputs.upstream_tag }}
+
+      - name: Install browser secret helper build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev pkg-config build-essential
+
+      - name: Install upstream dependencies
+        working-directory: upstream
+        run: vp install
+
+      - name: Apply independent patches
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --expect-manifest manifest-partial.json \
+            --apply-only
+
+      - name: Ensure Electron runtime is installed
+        working-directory: upstream
+        run: vp run --filter @t3tools/desktop ensure:electron
+
+      - name: Run full upstream package tests
+        working-directory: upstream
+        run: |
+          vp run --parallel --concurrency-limit 4 \
+            --filter '!t3' \
+            --filter '!@t3tools/monorepo' \
+            --filter '!@t3tools/web' \
+            test
+
+  web:
+    name: Full web tests ${{ inputs.upstream_tag }} (${{ matrix.shard }}/2)
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Prepare upstream checkout
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          node scripts/prepare-upstream.mjs \
+            --directory upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output upstream.json
+          if [[ -n "${UPSTREAM_COMMIT:-}" ]]; then
+            test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
+          fi
+
+      - name: Download prepared patch manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-partial-${{ inputs.upstream_tag }}
+
+      - name: Install upstream dependencies
+        working-directory: upstream
+        run: vp install
+
+      - name: Apply independent patches
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --expect-manifest manifest-partial.json \
+            --apply-only
+
+      - name: Resolve Playwright version
+        id: playwright
+        working-directory: upstream
+        run: |
+          echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium for web browser tests
+        if: steps.chromium.outputs.cache-hit != 'true'
+        working-directory: upstream
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        working-directory: upstream
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Run full upstream web tests
+        working-directory: upstream
+        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/2
+
+      - name: Build and boot web client
+        if: matrix.shard == 1
+        working-directory: upstream
+        run: |
+          vp run --filter @t3tools/web build
+          node apps/web/scripts/verify-built-boot.ts
+
+  server:
+    name: Full server tests ${{ inputs.upstream_tag }} (${{ matrix.shard }}/8)
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+ and Node.js
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "26.14.0"
+          cache: false
+          run-install: false
+
+      - name: Prepare upstream checkout
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          node scripts/prepare-upstream.mjs \
+            --directory upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --output upstream.json
+          if [[ -n "${UPSTREAM_COMMIT:-}" ]]; then
+            test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
+          fi
+
+      - name: Download prepared patch manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-partial-${{ inputs.upstream_tag }}
+
+      - name: Install upstream dependencies
+        working-directory: upstream
+        run: vp install
+
+      - name: Apply independent patches
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          node scripts/apply-and-test.mjs \
+            --upstream upstream \
+            --tag "${UPSTREAM_TAG}" \
+            --expect-manifest manifest-partial.json \
+            --apply-only
+
+      - name: Resolve Playwright version
+        id: playwright
+        working-directory: upstream
+        run: |
+          echo "version=$(node -p "require('./apps/server/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium for server browser integration tests
+        if: steps.chromium.outputs.cache-hit != 'true'
+        working-directory: upstream
+        run: node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        working-directory: upstream
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/server/node_modules/playwright-core/cli.js install-deps chromium
+          fi
+
+      - name: Run full upstream server tests
+        working-directory: upstream
+        run: vp run --filter t3 test --shard ${{ matrix.shard }}/8

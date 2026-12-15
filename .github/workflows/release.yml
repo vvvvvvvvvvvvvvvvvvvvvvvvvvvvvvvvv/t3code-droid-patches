@@ -73,14 +73,25 @@ jobs:
           node scripts/plan-releases.mjs "${args[@]}"
           cat release-plan.json
 
-  build:
-    name: Build, test, smoke and publish ${{ matrix.releaseTag }}
+  validate:
+    name: Full upstream validation ${{ matrix.releaseTag }}
     needs: [resolve]
+    if: needs.resolve.outputs.has_build == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
+    uses: ./.github/workflows/full-validation.yml
+    with:
+      upstream_tag: ${{ matrix.upstreamTag }}
+      upstream_commit: ${{ matrix.upstreamCommit }}
+
+  build:
+    name: Build and validate ${{ matrix.releaseTag }}
+    needs: [resolve, validate]
     if: needs.resolve.outputs.has_build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -118,17 +129,23 @@ jobs:
             --output upstream.json
           test "$(node -p "require('./upstream.json').commit")" = "${UPSTREAM_COMMIT}"
 
+      - name: Download prepared patch manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-partial-${{ matrix.upstreamTag }}
+
       - name: Install filtered upstream dependencies
         working-directory: upstream
         run: |
           vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
 
-      - name: Apply independent patches and run behavioral regressions
+      - name: Apply independent patches
         run: |
           node scripts/apply-and-test.mjs \
             --upstream upstream \
             --tag "${UPSTREAM_TAG}" \
-            --output manifest-partial.json
+            --expect-manifest manifest-partial.json \
+            --apply-only
 
       - name: Build Linux x64 CLI archive
         run: |
@@ -255,6 +272,45 @@ jobs:
           console.log(`Verified release manifest for ${manifest.version} with patches ${manifest.appliedPatches.join(', ')}`);
           NODE
 
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.releaseTag }}
+          path: dist
+          retention-days: 7
+
+  publish:
+    name: Publish ${{ matrix.releaseTag }}
+    needs: [resolve, build]
+    if: needs.resolve.outputs.has_build == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
+    env:
+      VERSION: ${{ matrix.version }}
+      UPSTREAM_TAG: ${{ matrix.upstreamTag }}
+      UPSTREAM_COMMIT: ${{ matrix.upstreamCommit }}
+      CHANNEL: ${{ matrix.channel }}
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-${{ matrix.releaseTag }}
+          path: dist
+
       - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -321,8 +377,9 @@ jobs:
               gh release edit "$tag" --draft=false --prerelease=false
             fi
           fi
-          # Verify the public manifest is readable after publication.
+          # Verify the public release metadata is readable after publication.
           curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/droid-patch-manifest.json" | cmp - dist/droid-patch-manifest.json
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/SHA256SUMS" | cmp - dist/SHA256SUMS
 
       - name: Update channel feed after assets are published
         id: feed
@@ -354,14 +411,16 @@ jobs:
           fi
           gh release upload droid-patch-feed "feed-out/${{ steps.feed.outputs.channel }}.json" --clobber
           gh release view droid-patch-feed --json assets --jq '.assets[].name'
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/droid-patch-feed/${{ steps.feed.outputs.channel }}.json" | cmp - "feed-out/${{ steps.feed.outputs.channel }}.json"
 
   repair-feed:
     name: Reconcile channel feeds when no build is needed
-    needs: [resolve, build]
+    needs: [resolve, validate, build]
     if: |
       !cancelled() &&
       needs.resolve.result == 'success' &&
-      needs.build.result == 'skipped'
+      needs.build.result == 'skipped' &&
+      (needs.validate.result == 'skipped' || needs.validate.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
