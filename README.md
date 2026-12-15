@@ -25,10 +25,11 @@ result to this repository's releases.
 | `0006-droid-update-safety` | distribution | Keeps patched servers on this patch mirror, discovers releases through the mirror's channel feed, verifies the packaged marker and release manifest, replaces cached stock runtimes, orders same-upstream-version `+droid.<n>` revisions, and refuses a stock T3 release URL. |
 
 All behavior changes are server-side or in the bundled web client; stock Droid
-and official T3 clients keep speaking the same protocols. The Factory quota
-HTTP bridge for **Usage → Limits** is vendored under [`droid-quota/`](droid-quota/README.md).
-It is optional and can be installed separately; the migration script preserves an
-existing quota source/service configuration.
+and official T3 clients keep speaking the same protocols. The optional Factory
+quota HTTP bridge for **Usage → Limits** is maintained separately at
+[`t3-droid-quota`](https://github.com/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/t3-droid-quota).
+It is independent and optional; the migration script preserves an existing
+quota source/service configuration.
 
 ## One-time migration
 
@@ -128,16 +129,11 @@ Update behavior:
   in T3's Usage pages and history. Factory credits are retained on usage records
   and aggregated buckets as `reportedCredits` for API/telemetry consumers.
 - Factory Standard/Core 5-hour, weekly, and monthly limits are served by the
-  optional HTTP bridge in [`droid-quota/`](droid-quota/README.md):
-
-  ```bash
-  ./droid-quota/install.sh
-  node ./droid-quota/configure-t3.mjs install
-  ```
-
+  optional standalone [`t3-droid-quota`](https://github.com/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/t3-droid-quota)
+  HTTP bridge. See that repository's README for installation and configuration.
   The bridge reads the existing Droid login read-only and delegates refresh to
-  stock `droid`; it does not modify Droid credentials. It is independent of T3
-  upgrades and existing settings survive migration untouched.
+  stock `droid`; it is independent of T3 upgrades and existing settings survive
+  migration untouched.
 
 ## Repository layout
 
@@ -172,9 +168,7 @@ Update behavior:
   dedupe/version planning, manifest fetch failure handling, collision detection,
   monotonic channel feed updates, and feed repair.
 - `scripts/install.sh` — standalone one-time migration script.
-- `droid-quota/` — optional Factory quota HTTP bridge, systemd unit, settings
-  helper, and tests.
-- `.github/workflows/validate.yml` — patch-repository script/quota tests and an
+- `.github/workflows/validate.yml` — patch-repository script tests and an
   isolated upstream apply/test run.
 - `.github/workflows/release.yml` — stable + nightly upstream tracking, build,
   test, smoke, update/migration validation, publication, and feed update.
@@ -216,19 +210,18 @@ node scripts/validate-migration.mjs \
   --manifest /tmp/release/droid-patch-manifest.json
 ```
 
-Script and quota tests run without upstream build tools:
+Script tests run without upstream build tools:
 
 ```bash
 node --test scripts/test/*.test.mjs
-node --test droid-quota/test/*.test.mjs
 sh -n scripts/install.sh
 ```
 
 ## GitHub Actions
 
 - **Validate** (`.github/workflows/validate.yml`): on push/PR/manual runs script
-  tests, quota tests, shell syntax, and the full apply/test suite against the
-  latest stable and nightly upstream tags.
+  tests, shell syntax, and the full apply/test suite against the latest stable
+  and nightly upstream tags.
 - **Release** (`.github/workflows/release.yml`): runs every 30 minutes and on
   manual dispatch. For each requested channel it resolves the newest upstream
   stable/nightly tag, resolves its commit, computes the patch hash/revision from

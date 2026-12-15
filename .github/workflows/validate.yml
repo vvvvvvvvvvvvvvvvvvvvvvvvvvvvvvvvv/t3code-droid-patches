@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  scripts-and-quota:
-    name: Patch repository scripts and quota bridge
+  scripts:
+    name: Patch repository scripts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -27,14 +27,9 @@ jobs:
         run: |
           sh -n scripts/install.sh
           sh -n install.sh
-          bash -n droid-quota/install.sh
-          bash -n droid-quota/uninstall.sh
 
       - name: Test release planning and feed scripts
         run: node --test scripts/test/*.test.mjs
-
-      - name: Test Factory Droid quota bridge
-        run: node --test droid-quota/test/*.test.mjs
 
       - name: Validate JSON catalogs
         run: |
