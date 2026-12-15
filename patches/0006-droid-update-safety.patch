@@ -1,5 +1,5 @@
 diff --git a/apps/server/src/cli/update.ts b/apps/server/src/cli/update.ts
-index 37cb5096..5705e864 100644
+index 71accd4a2..da777713e 100644
 --- a/apps/server/src/cli/update.ts
 +++ b/apps/server/src/cli/update.ts
 @@ -48,6 +48,11 @@ import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
@@ -14,7 +14,7 @@ index 37cb5096..5705e864 100644
  import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
  import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
  import { hostShellWord } from "./invocation.ts";
-@@ -458,6 +463,23 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
+@@ -466,6 +471,23 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
    const policy = yield* ManagedPolicy.ManagedPolicy;
    const mirror = managedUpdateMirror(policy.document);
    const githubToken = resolveGithubToken(input.githubToken, environment);
@@ -38,7 +38,7 @@ index 37cb5096..5705e864 100644
  
    const currentVersion = packageJson.version;
    const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
-@@ -484,9 +506,22 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
+@@ -492,9 +514,22 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
    const targetVersion = yield* (
      input.requestedVersion !== undefined
        ? Effect.succeed(input.requestedVersion)
@@ -64,7 +64,7 @@ index 37cb5096..5705e864 100644
    ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
    const targetChannel = cliReleaseChannelOf(targetVersion);
  
-@@ -589,8 +624,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
+@@ -597,8 +632,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
      }
    }
  
@@ -75,10 +75,10 @@ index 37cb5096..5705e864 100644
      baseDir: input.baseDir,
 diff --git a/apps/server/src/cloud/droidDistribution.ts b/apps/server/src/cloud/droidDistribution.ts
 new file mode 100644
-index 00000000..498e53de
+index 000000000..4a4138298
 --- /dev/null
 +++ b/apps/server/src/cloud/droidDistribution.ts
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,256 @@
 +import * as HostProcess from "@t3tools/shared/HostProcess";
 +import { cliReleaseChannelOf, releaseAssetUrl } from "@t3tools/shared/cliRelease";
 +import * as Effect from "effect/Effect";
@@ -131,10 +131,8 @@ index 00000000..498e53de
 +  }
 +}
 +
-+export const droidPatchFeedUrl = (
-+  releaseBaseUrl: string,
-+  channel: DroidPatchFeedChannel,
-+): string => releaseAssetUrl(releaseBaseUrl, DROID_PATCH_FEED_TAG, `${channel}.json`);
++export const droidPatchFeedUrl = (releaseBaseUrl: string, channel: DroidPatchFeedChannel): string =>
++  releaseAssetUrl(releaseBaseUrl, DROID_PATCH_FEED_TAG, `${channel}.json`);
 +
 +/** Reads the mirror's latest patched release for a channel. The feed is published beside releases. */
 +export const resolveDroidPatchFeedVersion = Effect.fn(
@@ -151,9 +149,9 @@ index 00000000..498e53de
 +      ...(cause === undefined ? {} : { cause }),
 +    });
 +  if (!releaseBaseUrl) return yield* unreadable();
-+  const response = yield* httpClient.get(droidPatchFeedUrl(releaseBaseUrl, input.channel)).pipe(
-+    Effect.mapError((cause) => unreadable(cause)),
-+  );
++  const response = yield* httpClient
++    .get(droidPatchFeedUrl(releaseBaseUrl, input.channel))
++    .pipe(Effect.mapError((cause) => unreadable(cause)));
 +  if (response.status === 404) {
 +    return yield* new DroidPatchFeedError({
 +      reason: `No published ${input.channel} patched release was found in the Factory Droid patch mirror.`,
@@ -234,11 +232,7 @@ index 00000000..498e53de
 +  path: Path.Path,
 +  runtimeDir: string,
 +) =>
-+  readDroidPatchMarkerStateFile(
-+    fs,
-+    path,
-+    path.join(runtimeDir, DROID_PATCH_MARKER_RELATIVE_PATH),
-+  );
++  readDroidPatchMarkerStateFile(fs, path, path.join(runtimeDir, DROID_PATCH_MARKER_RELATIVE_PATH));
 +
 +export const readDroidPatchMarkerFile = (
 +  fs: FileSystem.FileSystem,
@@ -264,7 +258,10 @@ index 00000000..498e53de
 +  if (override) {
 +    const state = yield* readDroidPatchMarkerStateFile(fs, path, override);
 +    return state._tag === "absent"
-+      ? ({ _tag: "invalid", reason: `${DROID_PATCH_MARKER_ENV} points to a missing marker` } as const)
++      ? ({
++          _tag: "invalid",
++          reason: `${DROID_PATCH_MARKER_ENV} points to a missing marker`,
++        } as const)
 +      : state;
 +  }
 +  const executablePath = yield* HostProcess.ExecutablePath;
@@ -339,10 +336,10 @@ index 00000000..498e53de
 +  left.patchRevision === right.patchRevision &&
 +  left.patchHash === right.patchHash;
 diff --git a/apps/server/src/cloud/pinnedRuntime.ts b/apps/server/src/cloud/pinnedRuntime.ts
-index e3a6e148..986d5749 100644
+index 264bc7386..96ee57ef8 100644
 --- a/apps/server/src/cloud/pinnedRuntime.ts
 +++ b/apps/server/src/cloud/pinnedRuntime.ts
-@@ -26,6 +26,14 @@ import {
+@@ -27,6 +27,14 @@ import {
  
  import * as HostProcess from "@t3tools/shared/HostProcess";
  import * as HttpObservability from "@t3tools/shared/httpObservability";
@@ -357,7 +354,7 @@ index e3a6e148..986d5749 100644
  
  import * as ProcessRunner from "../processRunner.ts";
  import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
-@@ -555,6 +563,45 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
+@@ -557,6 +565,45 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
  
  const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
  
@@ -380,9 +377,9 @@ index e3a6e148..986d5749 100644
 +          ),
 +      ),
 +    );
-+    const manifest = yield* Schema.decodeUnknownEffect(
-+      Schema.fromJsonString(DroidPatchManifest),
-+    )(new TextDecoder().decode(bytes)).pipe(
++    const manifest = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(DroidPatchManifest))(
++      new TextDecoder().decode(bytes),
++    ).pipe(
 +      Effect.mapError(
 +        (cause) =>
 +          new PinnedRuntimeInstallError({
@@ -403,7 +400,7 @@ index e3a6e148..986d5749 100644
  /** Whether an install failed because the release source does not publish the version for this machine. */
  export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
    isPinnedRuntimeInstallError(error) &&
-@@ -566,8 +613,28 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
+@@ -568,8 +615,33 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
  const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
    input: PinnedRuntimeInstallInput,
  ) {
@@ -430,11 +427,16 @@ index e3a6e148..986d5749 100644
 +  const runtimeInput: PinnedRuntimeInstallInput = patched
 +    ? { ...input, releaseBaseUrl: resolvedBaseUrl.baseUrl }
 +    : input;
-+  const paths = pinnedRuntimePaths(runtimeInput.path, runtimeInput.baseDir, runtimeInput.version, runtimeInput.platform);
++  const paths = pinnedRuntimePaths(
++    runtimeInput.path,
++    runtimeInput.baseDir,
++    runtimeInput.version,
++    runtimeInput.platform,
++  );
    const [versionDirExists, entryExists, sentinel] = yield* Effect.all([
      fs.exists(paths.versionDir),
      fs.exists(paths.entryPath),
-@@ -577,23 +644,51 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -579,20 +651,47 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
        (cause) => new PinnedRuntimeInstallError({ step: "checking the pinned runtime", cause }),
      ),
    );
@@ -487,6 +489,11 @@ index e3a6e148..986d5749 100644
 -    yield* input.validate(paths);
 +    runtimeInput.onProgress?.({ stage: "cached" });
 +    yield* runtimeInput.validate(paths);
+     // A cached runtime can be older than the prune grace period. Renew it under the install
+     // lock so a queued prune cannot remove it before the launcher records the handoff.
+     const now = DateTime.toDateUtc(yield* DateTime.now);
+@@ -605,7 +704,8 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+       );
      return paths;
    }
 -  if (versionDirExists) {
@@ -495,7 +502,7 @@ index e3a6e148..986d5749 100644
      yield* fs.remove(paths.versionDir, { recursive: true, force: true }).pipe(
        Effect.mapError(
          (cause) =>
-@@ -604,8 +699,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -616,8 +716,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
        ),
      );
    }
@@ -508,7 +515,7 @@ index e3a6e148..986d5749 100644
    yield* fs.makeDirectory(versionsDir, { recursive: true }).pipe(
      Effect.mapError(
        (cause) =>
-@@ -617,7 +715,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -629,7 +732,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
    );
    // Downloads are buffered in memory and can take hours; staging only once they finish keeps a
    // staging directory's age a sign of abandonment for prunes in other processes.
@@ -517,7 +524,7 @@ index e3a6e148..986d5749 100644
    const stagingDir = yield* fs
      .makeTempDirectory({
        directory: versionsDir,
-@@ -634,54 +732,106 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -646,54 +749,101 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
      );
    const stagingPaths: PinnedRuntimePaths = {
      versionDir: stagingDir,
@@ -537,10 +544,7 @@ index e3a6e148..986d5749 100644
 +    yield* runtimeInput.validate(stagingPaths);
 +    if (patched && expectedManifest !== undefined) {
 +      const stagedMarker = yield* readDroidPatchMarkerAt(fs, path, stagingPaths.versionDir);
-+      if (
-+        stagedMarker === undefined ||
-+        !droidPatchManifestsMatch(stagedMarker, expectedManifest)
-+      ) {
++      if (stagedMarker === undefined || !droidPatchManifestsMatch(stagedMarker, expectedManifest)) {
 +        return yield* new PinnedRuntimeInstallError({
 +          step: "verifying the Factory Droid patch manifest",
 +        });
@@ -623,6 +627,7 @@ index e3a6e148..986d5749 100644
 +            ),
            ),
          ),
+-      ),
 +      );
 +      if (!published) {
 +        yield* runtimeInput.validate(paths);
@@ -644,9 +649,7 @@ index e3a6e148..986d5749 100644
 +      }
 +      return paths;
 +    }).pipe(
-+      Effect.catch((cause) =>
-+        restorePreviousRuntime.pipe(Effect.andThen(Effect.fail(cause))),
-       ),
++      Effect.catch((cause) => restorePreviousRuntime.pipe(Effect.andThen(Effect.fail(cause)))),
      );
 -    if (!published) yield* input.validate(paths);
 -    return paths;
@@ -654,21 +657,22 @@ index e3a6e148..986d5749 100644
      Effect.ensuring(fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore)),
    );
 diff --git a/apps/server/src/cloud/selfUpdate.ts b/apps/server/src/cloud/selfUpdate.ts
-index 1d1263b2..c6a0208a 100644
+index 701fb7684..cf5d05f9c 100644
 --- a/apps/server/src/cloud/selfUpdate.ts
 +++ b/apps/server/src/cloud/selfUpdate.ts
-@@ -41,6 +41,10 @@ import {
+@@ -44,6 +44,11 @@ import {
    prunePinnedRuntimes,
  } from "./pinnedRuntime.ts";
  import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 +import {
 +  readCurrentDroidPatchMarkerState,
++  resolveDroidPatchFeedVersion,
 +  resolveDroidReleaseBaseUrl,
 +} from "./droidDistribution.ts";
  import { runStagedServicePreflight } from "./servicePreflight.ts";
  import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
- import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
-@@ -145,9 +149,21 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
+ import {
+@@ -157,9 +162,21 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
    const arch = yield* HostProcess.Architecture;
    const httpClient = yield* HttpClient.HttpClient;
    const mirror = managedUpdateMirror(policy.document);
@@ -688,21 +692,37 @@ index 1d1263b2..c6a0208a 100644
 +  );
 +  const releaseBaseUrl = resolvedReleaseBaseUrl.baseUrl;
 +  const releaseBaseUrlRefusal = markerRefusal ?? resolvedReleaseBaseUrl.refusal;
-   const inFlight = yield* Ref.make(false);
+   const installing = yield* Ref.make(false);
  
-   yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
-@@ -208,6 +224,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
+   yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
+@@ -218,6 +235,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
      if (!isExactServiceVersion(targetVersion)) {
        return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
      }
 +    if (releaseBaseUrlRefusal !== undefined) {
 +      return yield* failWith(releaseBaseUrlRefusal);
 +    }
-     if (yield* Ref.getAndSet(inFlight, true)) {
-       return yield* failWith("A server update is already in progress.");
-     }
+     // The pinned runtime lock serializes preparation. A click can wait for staging, but only
+     // one request may hand off to the launcher.
+     const stageOnly = input.stageOnly === true;
+@@ -316,7 +336,14 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
+     const stageLatest = Effect.fn("cloud.server_self_update.stage_latest")(function* () {
+       if (yield* Ref.get(installing)) return;
+       const targetVersion = yield* mirror === undefined
+-        ? resolveNewestVersion(channel)
++        ? droidPatchMarker !== undefined
++          ? channel === "preview"
++            ? Effect.fail(failWith("The Factory Droid patch mirror has no preview builds."))
++            : resolveDroidPatchFeedVersion({ releaseBaseUrl, channel }).pipe(
++                Effect.map((entry) => entry.version),
++                Effect.mapError((error) => failWith(error.reason, error)),
++              )
++          : resolveNewestVersion(channel)
+         : resolveMirrorVersion(mirror, channel);
+       if (
+         !isExactServiceVersion(targetVersion) ||
 diff --git a/apps/server/src/cloud/serviceProtocol.ts b/apps/server/src/cloud/serviceProtocol.ts
-index 7fdf8004..d352d2f3 100644
+index 7fdf80046..d352d2f3e 100644
 --- a/apps/server/src/cloud/serviceProtocol.ts
 +++ b/apps/server/src/cloud/serviceProtocol.ts
 @@ -208,7 +208,7 @@ function decodeServiceUpdate(value: unknown): ServiceUpdateRecord | undefined {
@@ -772,7 +792,7 @@ index 7fdf8004..d352d2f3 100644
  
  function decodeServiceState(value: unknown): ServiceState | undefined {
 diff --git a/apps/server/vite.config.ts b/apps/server/vite.config.ts
-index 27abc526..1953705a 100644
+index 27abc5261..1953705a6 100644
 --- a/apps/server/vite.config.ts
 +++ b/apps/server/vite.config.ts
 @@ -151,6 +151,9 @@ export default mergeConfig(
@@ -786,7 +806,7 @@ index 27abc526..1953705a 100644
          __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
            repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
 diff --git a/packages/shared/src/cliRelease.ts b/packages/shared/src/cliRelease.ts
-index 55d2bc76..2913faf9 100644
+index 8b7cf602b..67341d4c2 100644
 --- a/packages/shared/src/cliRelease.ts
 +++ b/packages/shared/src/cliRelease.ts
 @@ -86,7 +86,10 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
