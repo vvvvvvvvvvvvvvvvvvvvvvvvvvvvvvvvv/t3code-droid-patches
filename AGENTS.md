@@ -2,9 +2,10 @@
 
 ## Hard rule: CI-only validation
 
-- Never run dependency installs, typechecks, tests, builds, smokes, or other heavy validation on the user's machine unless the user explicitly asks for it in that request.
+- Never run typechecks (`tsc`, `tsgo`, `effect-tsgo`, `vp check`, etc.), tests, builds, smokes, or other heavy validation on the user's machine unless the user explicitly asks for it in that request. Typechecking in particular has exhausted RAM here; do not run it locally.
+- Dependency installs (e.g. `pnpm install`) are fine when actually needed for lightweight work.
 - GitHub Actions is the validation environment. Commit and push changes, then let CI run validation, tests, builds, and release checks.
-- On the user's machine, limit work to lightweight file inspection, editing, and Git operations. If a command may use significant CPU/RAM or take minutes, do not run it locally; hand it to CI instead.
+- On the user's machine, limit work to lightweight file inspection, editing, dependency installation, and Git operations. If a command may use significant CPU/RAM or take minutes, do not run it locally; hand it to CI instead.
 - Validate workflow commands (`node --test scripts/test/*.test.mjs`, `sh -n scripts/install.sh`, `node scripts/apply-and-test.mjs ...`) and README local-build steps are for CI or explicit user requests only.
 
 ## Repository model
