@@ -1,5 +1,5 @@
 diff --git a/packages/provider-acp-registry/src/server/probe.ts b/packages/provider-acp-registry/src/server/probe.ts
-index 2413e8ff..88a650c4 100644
+index 2413e8ff..fb88ca7d 100644
 --- a/packages/provider-acp-registry/src/server/probe.ts
 +++ b/packages/provider-acp-registry/src/server/probe.ts
 @@ -72,16 +72,40 @@ const boundedNonBlankPath = (value: string, maximumLength: number): string | und
@@ -42,7 +42,7 @@ index 2413e8ff..88a650c4 100644
 +    }
 +    levels = factory.supportedReasoningEfforts.map((value: unknown) => ({ value }));
 +    selected = "defaultReasoningEffort" in factory ? factory.defaultReasoningEffort : undefined;
-+    meta = { ...(meta ?? {}), reasoningEffort: selected };
++    meta = { ...meta, reasoningEffort: selected };
 +  }
 +  const options = levels.flatMap((level: unknown) =>
      typeof level === "object" &&

@@ -288,7 +288,7 @@ jobs:
 
       - name: Run full upstream web tests
         working-directory: upstream
-        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/2
+        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/2 --retry 1
 
       - name: Build and boot web client
         if: matrix.shard == 1

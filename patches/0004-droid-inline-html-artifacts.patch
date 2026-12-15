@@ -1,5 +1,5 @@
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index 7c821d8a..aaf7dce8 100644
+index 38c752c3..dc7d1e37 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
 @@ -41,7 +41,7 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
@@ -69,7 +69,7 @@ index 7c821d8a..aaf7dce8 100644
            } else {
              turnItem = buildAcpStandardToolTurnItem({
                base,
-@@ -12412,6 +12449,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12411,6 +12448,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                drainedToolResultKeys: new Set(),
                blockedInputRecoveryKeys: new Set(),
                attemptedInputRecoveryKeys: new Set(),

@@ -1,5 +1,5 @@
 diff --git a/packages/provider-acp-registry/src/server/adapter.ts b/packages/provider-acp-registry/src/server/adapter.ts
-index ba3c50013dacbcd91f8d90025da2bd6592bb5043..656aa573c4eeb979990a494c1afc56f0ecfa4131 100644
+index ba3c5001..656aa573 100644
 --- a/packages/provider-acp-registry/src/server/adapter.ts
 +++ b/packages/provider-acp-registry/src/server/adapter.ts
 @@ -280,7 +280,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
@@ -32,7 +32,7 @@ index ba3c50013dacbcd91f8d90025da2bd6592bb5043..656aa573c4eeb979990a494c1afc56f0
        ? {
            clientCapabilitiesMeta: {
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..9b8d11fe61c4e410016a0ed21599681983d8bd24 100644
+index ada59dd3..6305f73c 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
 @@ -2119,6 +2119,8 @@ interface ActiveAcpTurn {
@@ -234,7 +234,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..9b8d11fe61c4e410016a0ed215996819
            yield* Ref.set(activeTurn, null);
            yield* reportRuntimeGone;
            if (settledStatus === "completed" && !directStopQuarantine) {
-@@ -11158,7 +11218,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -11158,24 +11218,29 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
          scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (context) {
            if (!defersFinalizeForBackgroundWork) return;
            if (!context.promptSettled || context.finalized || context.interrupted) return;
@@ -243,25 +243,25 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..9b8d11fe61c4e410016a0ed215996819
            context.backgroundFinalizeGeneration += 1;
            const generation = context.backgroundFinalizeGeneration;
            const replyOpen = context.replyOpen;
-@@ -11166,16 +11226,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+           const debounce = replyOpen ? ACP_OPEN_REPLY_QUIET_LIMIT : ACP_DEFERRED_FINALIZE_DEBOUNCE;
            yield* Effect.gen(function* () {
              yield* Effect.sleep(debounce);
-             const stillCurrent = () =>
+-            const stillCurrent = () =>
 -              !context.finalized &&
 -              !context.interrupted &&
 -              context.backgroundFinalizeGeneration === generation &&
 -              !hasDeferredBackgroundWork(context);
 -            if (!stillCurrent()) return;
-+              Effect.gen(function* () {
-+                if (
-+                  context.finalized ||
-+                  context.interrupted ||
-+                  context.backgroundFinalizeGeneration !== generation
-+                ) {
-+                  return false;
-+                }
-+                return !(yield* blocksDeferredFinalize(context));
-+              });
++            const stillCurrent = Effect.fn("stillCurrent")(function* () {
++              if (
++                context.finalized ||
++                context.interrupted ||
++                context.backgroundFinalizeGeneration !== generation
++              ) {
++                return false;
++              }
++              return !(yield* blocksDeferredFinalize(context));
++            });
 +            if (!(yield* stillCurrent())) return;
              const pendingReply =
                !replyOpen && flavor.hasPendingReply !== undefined
@@ -272,7 +272,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..9b8d11fe61c4e410016a0ed215996819
              if (pendingReply) {
                context.replyOpen = true;
                context.steerBoundary?.onReplyResumed?.();
-@@ -12010,6 +12076,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12010,6 +12075,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                        : false;
                    if (context.finalized) return;
                    if (deferredBackgroundWork || pendingReply) {
@@ -285,7 +285,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..9b8d11fe61c4e410016a0ed215996819
                      if (!pendingReply && !pendingSteerReply) {
                        yield* settlePendingPromptSteers(context, status);
                      }
-@@ -12285,6 +12357,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12285,6 +12356,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                  new Map(current).set(requestedSessionId, initialNativeMetadata),
                );
              }
@@ -293,7 +293,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..9b8d11fe61c4e410016a0ed215996819
              const context: ActiveAcpTurn = {
                input: turnInput,
                providerTurnId,
-@@ -12316,6 +12389,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12316,6 +12388,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
                nativeMetadata: initialNativeMetadata,
                tools: new Map(),

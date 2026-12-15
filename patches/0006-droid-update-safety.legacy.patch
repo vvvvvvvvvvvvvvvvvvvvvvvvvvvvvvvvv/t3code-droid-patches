@@ -75,10 +75,10 @@ index 37cb5096..5705e864 100644
      baseDir: input.baseDir,
 diff --git a/apps/server/src/cloud/droidDistribution.ts b/apps/server/src/cloud/droidDistribution.ts
 new file mode 100644
-index 00000000..498e53de
+index 00000000..d9703907
 --- /dev/null
 +++ b/apps/server/src/cloud/droidDistribution.ts
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,256 @@
 +import * as HostProcess from "@t3tools/shared/HostProcess";
 +import { cliReleaseChannelOf, releaseAssetUrl } from "@t3tools/shared/cliRelease";
 +import * as Effect from "effect/Effect";
@@ -131,10 +131,8 @@ index 00000000..498e53de
 +  }
 +}
 +
-+export const droidPatchFeedUrl = (
-+  releaseBaseUrl: string,
-+  channel: DroidPatchFeedChannel,
-+): string => releaseAssetUrl(releaseBaseUrl, DROID_PATCH_FEED_TAG, `${channel}.json`);
++export const droidPatchFeedUrl = (releaseBaseUrl: string, channel: DroidPatchFeedChannel): string =>
++  releaseAssetUrl(releaseBaseUrl, DROID_PATCH_FEED_TAG, `${channel}.json`);
 +
 +/** Reads the mirror's latest patched release for a channel. The feed is published beside releases. */
 +export const resolveDroidPatchFeedVersion = Effect.fn(
@@ -151,9 +149,9 @@ index 00000000..498e53de
 +      ...(cause === undefined ? {} : { cause }),
 +    });
 +  if (!releaseBaseUrl) return yield* unreadable();
-+  const response = yield* httpClient.get(droidPatchFeedUrl(releaseBaseUrl, input.channel)).pipe(
-+    Effect.mapError((cause) => unreadable(cause)),
-+  );
++  const response = yield* httpClient
++    .get(droidPatchFeedUrl(releaseBaseUrl, input.channel))
++    .pipe(Effect.mapError((cause) => unreadable(cause)));
 +  if (response.status === 404) {
 +    return yield* new DroidPatchFeedError({
 +      reason: `No published ${input.channel} patched release was found in the Factory Droid patch mirror.`,
@@ -212,7 +210,7 @@ index 00000000..498e53de
 +): Effect.fn.Return<DroidPatchMarkerState> {
 +  const exists = yield* fs.exists(filePath).pipe(
 +    Effect.map((value) => ({ ok: true as const, value })),
-+    Effect.catch(() => Effect.succeed({ ok: false as const, value: false })),
++    Effect.orElseSucceed(() => ({ ok: false as const, value: false })),
 +  );
 +  if (!exists.ok) {
 +    return { _tag: "invalid", reason: `could not check the patch marker at ${filePath}` };
@@ -234,11 +232,7 @@ index 00000000..498e53de
 +  path: Path.Path,
 +  runtimeDir: string,
 +) =>
-+  readDroidPatchMarkerStateFile(
-+    fs,
-+    path,
-+    path.join(runtimeDir, DROID_PATCH_MARKER_RELATIVE_PATH),
-+  );
++  readDroidPatchMarkerStateFile(fs, path, path.join(runtimeDir, DROID_PATCH_MARKER_RELATIVE_PATH));
 +
 +export const readDroidPatchMarkerFile = (
 +  fs: FileSystem.FileSystem,
@@ -258,13 +252,16 @@ index 00000000..498e53de
 +
 +export const readCurrentDroidPatchMarkerState = Effect.fn(
 +  "cloud.droid_distribution.read_current_marker_state",
-+)(function* (fs: FileSystem.FileSystem, path: Path.Path) {
++)(function* (fs: FileSystem.FileSystem, path: Path.Path): Effect.fn.Return<DroidPatchMarkerState> {
 +  const environment = yield* HostProcess.Environment;
 +  const override = environment[DROID_PATCH_MARKER_ENV]?.trim();
 +  if (override) {
 +    const state = yield* readDroidPatchMarkerStateFile(fs, path, override);
 +    return state._tag === "absent"
-+      ? ({ _tag: "invalid", reason: `${DROID_PATCH_MARKER_ENV} points to a missing marker` } as const)
++      ? ({
++          _tag: "invalid",
++          reason: `${DROID_PATCH_MARKER_ENV} points to a missing marker`,
++        } as const)
 +      : state;
 +  }
 +  const executablePath = yield* HostProcess.ExecutablePath;
@@ -339,7 +336,7 @@ index 00000000..498e53de
 +  left.patchRevision === right.patchRevision &&
 +  left.patchHash === right.patchHash;
 diff --git a/apps/server/src/cloud/pinnedRuntime.ts b/apps/server/src/cloud/pinnedRuntime.ts
-index e3a6e148..986d5749 100644
+index e3a6e148..668aea4b 100644
 --- a/apps/server/src/cloud/pinnedRuntime.ts
 +++ b/apps/server/src/cloud/pinnedRuntime.ts
 @@ -26,6 +26,14 @@ import {
@@ -357,10 +354,12 @@ index e3a6e148..986d5749 100644
  
  import * as ProcessRunner from "../processRunner.ts";
  import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
-@@ -555,6 +563,45 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
+@@ -554,6 +562,44 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
+ });
  
  const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
- 
++const decodeDroidPatchManifest = Schema.decodeEffect(Schema.fromJsonString(DroidPatchManifest));
++
 +const fetchDroidPatchManifest = Effect.fn("cloud.pinned_runtime.fetch_droid_patch_manifest")(
 +  function* (input: PinnedRuntimeInstallInput) {
 +    const bytes = yield* fetchNamedReleaseAsset(
@@ -380,9 +379,7 @@ index e3a6e148..986d5749 100644
 +          ),
 +      ),
 +    );
-+    const manifest = yield* Schema.decodeUnknownEffect(
-+      Schema.fromJsonString(DroidPatchManifest),
-+    )(new TextDecoder().decode(bytes)).pipe(
++    const manifest = yield* decodeDroidPatchManifest(new TextDecoder().decode(bytes)).pipe(
 +      Effect.mapError(
 +        (cause) =>
 +          new PinnedRuntimeInstallError({
@@ -399,11 +396,10 @@ index e3a6e148..986d5749 100644
 +    return manifest;
 +  },
 +);
-+
+ 
  /** Whether an install failed because the release source does not publish the version for this machine. */
  export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
-   isPinnedRuntimeInstallError(error) &&
-@@ -566,8 +613,28 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
+@@ -566,8 +612,33 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
  const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
    input: PinnedRuntimeInstallInput,
  ) {
@@ -430,11 +426,16 @@ index e3a6e148..986d5749 100644
 +  const runtimeInput: PinnedRuntimeInstallInput = patched
 +    ? { ...input, releaseBaseUrl: resolvedBaseUrl.baseUrl }
 +    : input;
-+  const paths = pinnedRuntimePaths(runtimeInput.path, runtimeInput.baseDir, runtimeInput.version, runtimeInput.platform);
++  const paths = pinnedRuntimePaths(
++    runtimeInput.path,
++    runtimeInput.baseDir,
++    runtimeInput.version,
++    runtimeInput.platform,
++  );
    const [versionDirExists, entryExists, sentinel] = yield* Effect.all([
      fs.exists(paths.versionDir),
      fs.exists(paths.entryPath),
-@@ -577,23 +644,51 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -577,23 +648,51 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
        (cause) => new PinnedRuntimeInstallError({ step: "checking the pinned runtime", cause }),
      ),
    );
@@ -495,7 +496,7 @@ index e3a6e148..986d5749 100644
      yield* fs.remove(paths.versionDir, { recursive: true, force: true }).pipe(
        Effect.mapError(
          (cause) =>
-@@ -604,8 +699,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -604,8 +703,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
        ),
      );
    }
@@ -508,7 +509,7 @@ index e3a6e148..986d5749 100644
    yield* fs.makeDirectory(versionsDir, { recursive: true }).pipe(
      Effect.mapError(
        (cause) =>
-@@ -617,7 +715,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -617,7 +719,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
    );
    // Downloads are buffered in memory and can take hours; staging only once they finish keeps a
    // staging directory's age a sign of abandonment for prunes in other processes.
@@ -517,7 +518,7 @@ index e3a6e148..986d5749 100644
    const stagingDir = yield* fs
      .makeTempDirectory({
        directory: versionsDir,
-@@ -634,54 +732,106 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -634,54 +736,99 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
      );
    const stagingPaths: PinnedRuntimePaths = {
      versionDir: stagingDir,
@@ -537,10 +538,7 @@ index e3a6e148..986d5749 100644
 +    yield* runtimeInput.validate(stagingPaths);
 +    if (patched && expectedManifest !== undefined) {
 +      const stagedMarker = yield* readDroidPatchMarkerAt(fs, path, stagingPaths.versionDir);
-+      if (
-+        stagedMarker === undefined ||
-+        !droidPatchManifestsMatch(stagedMarker, expectedManifest)
-+      ) {
++      if (stagedMarker === undefined || !droidPatchManifestsMatch(stagedMarker, expectedManifest)) {
 +        return yield* new PinnedRuntimeInstallError({
 +          step: "verifying the Factory Droid patch manifest",
 +        });
@@ -623,6 +621,10 @@ index e3a6e148..986d5749 100644
 +            ),
            ),
          ),
+-      ),
+-    );
+-    if (!published) yield* input.validate(paths);
+-    return paths;
 +      );
 +      if (!published) {
 +        yield* runtimeInput.validate(paths);
@@ -643,13 +645,7 @@ index e3a6e148..986d5749 100644
 +        replacedBackupDir = undefined;
 +      }
 +      return paths;
-+    }).pipe(
-+      Effect.catch((cause) =>
-+        restorePreviousRuntime.pipe(Effect.andThen(Effect.fail(cause))),
-       ),
-     );
--    if (!published) yield* input.validate(paths);
--    return paths;
++    }).pipe(Effect.tapError(() => restorePreviousRuntime));
    }).pipe(
      Effect.ensuring(fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore)),
    );
