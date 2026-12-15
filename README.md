@@ -124,8 +124,9 @@ Update behavior:
 
 ## Quota bridge and Factory telemetry
 
-- Tokens, credits, and context telemetry are provided by patch `0005` directly
-  in T3's Usage pages and history.
+- Tokens, per-model usage, and context telemetry are provided by patch `0005`
+  in T3's Usage pages and history. Factory credits are retained on usage records
+  and aggregated buckets as `reportedCredits` for API/telemetry consumers.
 - Factory Standard/Core 5-hour, weekly, and monthly limits are served by the
   optional HTTP bridge in [`droid-quota/`](droid-quota/README.md):
 
@@ -164,10 +165,12 @@ Update behavior:
   plain-version requests, missing releases, and stock URL refusal.
 - `scripts/validate-migration.mjs` — validates migration with an isolated fake
   user systemd unit, preserving settings/attachments/secrets/sessions/port,
-  failed-update preservation, and a subsequent native service update.
-- `scripts/plan-releases.mjs`, `scripts/build-feed.mjs`,
-  `scripts/lib/release.mjs` — release selection, dedupe/version planning,
-  collision detection, and channel feed updates.
+  failed-update preservation, a subsequent native service update, and rollback
+  after a service-start failure.
+- `scripts/plan-releases.mjs`, `scripts/build-feed.mjs`, `scripts/reconcile-feed.mjs`,
+  `scripts/lib/release.mjs`, `scripts/lib/github.mjs` — release selection,
+  dedupe/version planning, manifest fetch failure handling, collision detection,
+  monotonic channel feed updates, and feed repair.
 - `scripts/install.sh` — standalone one-time migration script.
 - `droid-quota/` — optional Factory quota HTTP bridge, systemd unit, settings
   helper, and tests.
@@ -199,7 +202,8 @@ node scripts/build-release.mjs --upstream /tmp/t3-upstream \
 # Packaged runtime smoke
 node scripts/smoke-packaged-runtime.mjs \
   --archive /tmp/release/t3-0.1.16-linux-x64.tar.gz \
-  --expect-version 0.1.16 --manifest /tmp/release/droid-patch-manifest.json
+  --expect-version 0.1.16 --manifest /tmp/release/droid-patch-manifest.json \
+  --connect-env /tmp/t3-upstream/.env.example
 
 # Packaged native update safety (optionally with --current-archive for a full update)
 node scripts/validate-packaged-update.mjs \
@@ -224,7 +228,7 @@ sh -n scripts/install.sh
 
 - **Validate** (`.github/workflows/validate.yml`): on push/PR/manual runs script
   tests, quota tests, shell syntax, and the full apply/test suite against the
-  latest stable upstream tag.
+  latest stable and nightly upstream tags.
 - **Release** (`.github/workflows/release.yml`): runs every 30 minutes and on
   manual dispatch. For each requested channel it resolves the newest upstream
   stable/nightly tag, resolves its commit, computes the patch hash/revision from
@@ -236,8 +240,11 @@ sh -n scripts/install.sh
   - Build job runs on Ubuntu 22.04: filtered `vp install`, stock skip checks,
     patches/tests, archive build, upstream and patched smoke tests, update safety
     validation, and migration validation. Publication happens only after all
-    checks pass; then the release assets are verified and the channel feed is
-    updated only if the new version is newer than the current feed.
+    checks pass: new releases are created as drafts, uploaded assets and
+    metadata are verified, then the release is published and the channel feed is
+    advanced monotonically. A separate feed-reconciliation job repairs a
+    missing, stale, or malformed channel feed on skipped builds without
+    rebuilding.
 
 Manual dispatches:
 

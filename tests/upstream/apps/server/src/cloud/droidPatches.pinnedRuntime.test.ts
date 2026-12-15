@@ -332,6 +332,110 @@ describe("Factory Droid pinned runtime installation", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("preserves a cached runtime when the replacement manifest fetch fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "droid-preserve-cache-" });
+      const version = "0.1.16+droid.4";
+      const stale = markerFor(version, 1, "patch-hash-1");
+      const expected = markerFor(version, 4, "patch-hash-4");
+      const paths = pinnedRuntimePaths(path, baseDir, version, "linux");
+      yield* fs.makeDirectory(path.join(paths.versionDir, "client"), { recursive: true });
+      yield* fs.writeFileString(paths.entryPath, "#!/bin/sh\necho old\n");
+      yield* fs.writeFileString(paths.sentinelPath, `${version}\n`);
+      const markerPath = path.join(paths.versionDir, DROID_PATCH_MARKER_RELATIVE_PATH);
+      yield* fs.writeFileString(markerPath, JSON.stringify(stale));
+      const requests: string[] = [];
+      const error = yield* withActiveMarker(
+        baseDir,
+        expected,
+        install({
+          baseDir,
+          version,
+          httpClient: responseReleaseClient({
+            version,
+            manifest: expected,
+            checksums: "",
+            requests,
+            missing: true,
+          }),
+          runner: extractingRunner(fs, path, expected, []),
+        }).pipe(Effect.flip),
+      );
+      expect(error.step).toBe("finding droid-patch-manifest.json in the t3 release");
+      expect(yield* fs.readFileString(paths.entryPath)).toBe("#!/bin/sh\necho old\n");
+      expect(yield* fs.readFileString(paths.sentinelPath)).toBe(`${version}\n`);
+      expect(JSON.parse(yield* fs.readFileString(markerPath))).toEqual(stale);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("preserves an unmarked stock cache until a verified replacement is available", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "droid-preserve-stock-" });
+      const version = "0.1.16+droid.4";
+      const active = markerFor("0.1.16+droid.3", 3, "patch-hash-3");
+      const paths = pinnedRuntimePaths(path, baseDir, version, "linux");
+      yield* fs.makeDirectory(paths.versionDir, { recursive: true });
+      yield* fs.writeFileString(paths.entryPath, "#!/bin/sh\necho stock\n");
+      yield* fs.writeFileString(paths.sentinelPath, `${version}\n`);
+      const requests: string[] = [];
+      const error = yield* withActiveMarker(
+        baseDir,
+        active,
+        install({
+          baseDir,
+          version,
+          httpClient: responseReleaseClient({
+            version,
+            manifest: active,
+            checksums: "",
+            requests,
+            missing: true,
+          }),
+          runner: extractingRunner(fs, path, undefined, []),
+        }).pipe(Effect.flip),
+      );
+      expect(error.step).toBe("finding droid-patch-manifest.json in the t3 release");
+      expect(yield* fs.readFileString(paths.entryPath)).toBe("#!/bin/sh\necho stock\n");
+      expect(yield* fs.readFileString(paths.sentinelPath)).toBe(`${version}\n`);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("fails closed when the active patch marker is invalid", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "droid-invalid-marker-" });
+      const markerPath = path.join(baseDir, "invalid-marker.json");
+      yield* fs.writeFileString(markerPath, "{\"schemaVersion\":1,\"version\":\"broken\"}\n");
+      const requests: string[] = [];
+      const error = yield* install({
+        baseDir,
+        version: "0.1.16",
+        httpClient: responseReleaseClient({
+          version: "0.1.16",
+          manifest: markerFor("0.1.16", 1, "patch-hash-1"),
+          checksums: "",
+          requests,
+          missing: true,
+        }),
+        runner: extractingRunner(fs, path, undefined, []),
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          [DROID_PATCH_MARKER_ENV]: markerPath,
+        }),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Architecture, "x64"),
+        Effect.flip,
+      );
+      expect(error.step).toContain("validating the Factory Droid patch marker");
+      expect(requests).toEqual([]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("refuses a configured stock T3 release URL for a patched runtime", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

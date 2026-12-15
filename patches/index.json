@@ -84,7 +84,7 @@
       "issues": [
         "distribution"
       ],
-      "summary": "Keep patched servers on the patch release mirror, discover releases through its channel feed, reject stock cached runtimes, verify release manifests and order same-version patch revisions.",
+      "summary": "Keep patched servers on the patch release mirror, discover releases through its feed, fail closed on invalid markers, stage replacements before replacing cached runtimes, refuse stock release URLs, verify manifests, and order same-version patch revisions.",
       "alwaysApply": true,
       "tests": [
         "apps/server/src/cloud/droidPatches.update.test.ts",

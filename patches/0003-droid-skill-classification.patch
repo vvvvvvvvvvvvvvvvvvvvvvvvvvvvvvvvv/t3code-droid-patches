@@ -65,7 +65,7 @@ index be6f655a..54c099b4 100644
    const watchAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["watchAvailableCommands"] =
      (instanceId, onUpdate) =>
 diff --git a/packages/provider-acp-registry/src/server/adapter.ts b/packages/provider-acp-registry/src/server/adapter.ts
-index 656aa573..206b08a5 100644
+index 656aa573..839445a2 100644
 --- a/packages/provider-acp-registry/src/server/adapter.ts
 +++ b/packages/provider-acp-registry/src/server/adapter.ts
 @@ -43,6 +43,7 @@ import {
@@ -76,23 +76,28 @@ index 656aa573..206b08a5 100644
  } from "./probe.ts";
  import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
  import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
-@@ -353,7 +354,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
-           onAvailableCommandsUpdate: (commands) =>
+@@ -350,10 +351,11 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
+     ...(runtimeCoordinator === undefined
+       ? {}
+       : {
+-          onAvailableCommandsUpdate: (commands) =>
++          onAvailableCommandsUpdate: (commands, sessionId?: string) =>
              runtimeCoordinator.publishAvailableCommands(
                options.instanceId,
 -              normalizeAcpRegistryCommands(commands),
 +              normalizeAcpRegistryCommands(commands, isDroid ? "factory-droid" : registryAgentId),
++              sessionId,
              ),
            ...(isDevin
              ? {
-@@ -372,6 +373,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
+@@ -372,6 +374,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
                    ),
                }
              : {}),
 +          ...(isDroid
 +            ? {
-+                rewriteUserText: (text) =>
-+                  runtimeCoordinator.getAvailableCommands(options.instanceId).pipe(
++                rewriteUserText: (text, _turnInput, sessionId?: string) =>
++                  runtimeCoordinator.getAvailableCommands(options.instanceId, sessionId).pipe(
 +                    Effect.map(
 +                      Option.match({
 +                        onNone: () => text,
@@ -201,3 +206,42 @@ index 88a650c4..0db6d944 100644
          }
          if (update.sessionUpdate === "config_option_update") {
            const hasAdvertisedModels = acpRegistryAdvertisesModelCatalog(update.configOptions);
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 9b8d11fe..c4c46220 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -9303,7 +9303,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                   );
+                   return updated;
+                 });
+-                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
++                yield* (flavor.onAvailableCommandsUpdate as
++                  | ((
++                      commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
++                      sessionId: string,
++                    ) => Effect.Effect<void>)
++                  | undefined)?.(advertisedCommands, sessionId) ?? Effect.void;
+               }
+               if (
+                 notification.update.sessionUpdate === "config_option_update" ||
+@@ -11708,11 +11713,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+             ...(toolExposure === undefined ? {} : { toolExposure }),
+           } satisfies T3AcpInstructionState;
++          const rewriteUserText = flavor.rewriteUserText as
++            | ((
++                text: string,
++                turnInput: unknown,
++                sessionId: string,
++              ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>)
++            | undefined;
+           const userText =
+-            flavor.rewriteUserText === undefined
++            rewriteUserText === undefined
+               ? turnInput.message.text
+-              : yield* flavor
+-                  .rewriteUserText(turnInput.message.text, turnInput)
++              : yield* rewriteUserText(turnInput.message.text, turnInput, sessionId)
+                   .pipe(
+                     Effect.provideService(
+                       ChildProcessSpawner.ChildProcessSpawner,

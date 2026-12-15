@@ -7,6 +7,7 @@ import * as NodeURL from "node:url";
 
 import { parseArgs, readJson, sha256File, writeJson } from "./lib/catalog.mjs";
 import { startLocalReleaseServer } from "./lib/localReleaseServer.mjs";
+import { compareReleaseVersions } from "./lib/release.mjs";
 
 function extractArchive(archive, destination) {
   NodeFS.mkdirSync(destination, { recursive: true });
@@ -145,10 +146,21 @@ export async function validatePackagedUpdate(input) {
     currentManifest = readJson(currentMarkerPath);
   }
 
+  const updatesFromCurrent = currentManifest.version !== manifest.version;
+  if (input.requireUpdate === true && !updatesFromCurrent) {
+    throw new Error(
+      `Full update validation requires --current-archive with a version different from ${manifest.version}; got ${currentManifest.version}.`,
+    );
+  }
+  const downgradeArgs =
+    compareReleaseVersions(manifest.version, currentManifest.version) < 0
+      ? ["--allow-downgrade"]
+      : [];
   const results = {
     targetVersion: manifest.version,
     channel: manifest.channel,
     currentVersion: currentManifest.version,
+    fullUpdateValidation: updatesFromCurrent,
     scenarios: {},
   };
   const executable = NodePath.join(currentRuntime, "t3");
@@ -180,7 +192,7 @@ export async function validatePackagedUpdate(input) {
   };
 
   try {
-    if (currentManifest.version !== manifest.version) {
+    if (updatesFromCurrent) {
       // 1. Update discovery + installation from the mirror's channel feed.
       const env = makeEnv("discovery");
       requests.length = 0;
@@ -194,7 +206,7 @@ export async function validatePackagedUpdate(input) {
           "--base-dir",
           env.t3Home,
           "--yes",
-          "--allow-downgrade",
+          ...downgradeArgs,
         ],
         env,
       );
@@ -232,7 +244,7 @@ export async function validatePackagedUpdate(input) {
           "--base-dir",
           cachedEnv.t3Home,
           "--yes",
-          "--allow-downgrade",
+          ...downgradeArgs,
         ],
         cachedEnv,
       );
@@ -246,14 +258,16 @@ export async function validatePackagedUpdate(input) {
       assertNoStockRequests();
       results.scenarios.cachedStockRuntime = { ok: true };
 
-      if (
-        currentManifest.upstreamVersion === manifest.upstreamVersion &&
-        currentManifest.version !== manifest.version
-      ) {
+      if (currentManifest.upstreamVersion === manifest.upstreamVersion) {
         results.scenarios.sameVersionPatchRevision = {
           ok: true,
           from: currentManifest.version,
           to: manifest.version,
+        };
+      } else {
+        results.scenarios.sameVersionPatchRevision = {
+          skipped: true,
+          reason: `previous release is ${currentManifest.upstreamVersion}, target is ${manifest.upstreamVersion}`,
         };
       }
 
@@ -270,7 +284,7 @@ export async function validatePackagedUpdate(input) {
             "--base-dir",
             officialEnv.t3Home,
             "--yes",
-            "--allow-downgrade",
+            ...downgradeArgs,
           ],
           officialEnv,
         );
@@ -290,7 +304,17 @@ export async function validatePackagedUpdate(input) {
         }
         assertNoStockRequests();
         results.scenarios.officialClientVersion = { ok: true };
+      } else {
+        results.scenarios.officialClientVersion = {
+          skipped: true,
+          reason: "target is a droid revision; official clients compare the plain base version",
+        };
       }
+    } else {
+      results.scenarios.discovery = { skipped: true, reason: "no previous archive" };
+      results.scenarios.cachedStockRuntime = { skipped: true, reason: "no previous archive" };
+      results.scenarios.sameVersionPatchRevision = { skipped: true, reason: "no previous archive" };
+      results.scenarios.officialClientVersion = { skipped: true, reason: "no previous archive" };
     }
 
     // 3. Missing release fails cleanly and never falls back to stock GitHub.
@@ -299,14 +323,14 @@ export async function validatePackagedUpdate(input) {
     const missing = await runCli(
       executable,
       currentRuntime,
-      ["update", "0.1.99", "--base-dir", missingEnv.t3Home, "--yes"],
+      ["update", "99.0.0", "--base-dir", missingEnv.t3Home, "--yes"],
       missingEnv,
     );
     if (missing.status === 0) throw new Error("missing release update unexpectedly succeeded");
     if (!/No release archive was found|finding droid-patch-manifest\.json/.test(`${missing.stdout}${missing.stderr}`)) {
       throw new Error(`missing release error was unclear:\n${missing.stdout}${missing.stderr}`);
     }
-    if (NodeFS.existsSync(NodePath.join(missingEnv.t3Home, "runtime", "versions", "0.1.99"))) {
+    if (NodeFS.existsSync(NodePath.join(missingEnv.t3Home, "runtime", "versions", "99.0.0"))) {
       throw new Error("missing release left a partial runtime");
     }
     assertNoStockRequests();
@@ -319,7 +343,7 @@ export async function validatePackagedUpdate(input) {
     const stock = await runCli(
       executable,
       currentRuntime,
-      ["update", manifest.version, "--base-dir", stockEnv.t3Home, "--yes", "--allow-downgrade"],
+      ["update", manifest.version, "--base-dir", stockEnv.t3Home, "--yes"],
       stockEnv,
     );
     if (stock.status === 0) throw new Error("stock release URL update unexpectedly succeeded");
@@ -329,7 +353,7 @@ export async function validatePackagedUpdate(input) {
     results.scenarios.stockServerPrevention = { ok: true };
 
     console.log(
-      `[update] validated packaged update scenarios for ${manifest.version} from ${currentManifest.version}`,
+      `[update] validated ${updatesFromCurrent ? "full" : "negative-only"} packaged update scenarios for ${manifest.version} from ${currentManifest.version}`,
     );
     return results;
   } finally {
@@ -346,7 +370,7 @@ if (isMain) {
     const args = parseArgs();
     if (args.help || !args.archive || !args.manifest) {
       console.error(
-        "usage: node scripts/validate-packaged-update.mjs --archive <tar.gz> --manifest <manifest.json> [--current-archive <tar.gz>] [--result <json>]",
+        "usage: node scripts/validate-packaged-update.mjs --archive <tar.gz> --manifest <manifest.json> [--current-archive <tar.gz>] [--require-update] [--result <json>]",
       );
       process.exit(args.help ? 0 : 2);
     }
@@ -354,6 +378,7 @@ if (isMain) {
       archive: args.archive,
       manifest: args.manifest,
       currentArchive: args["current-archive"],
+      requireUpdate: args["require-update"] === true,
     });
     if (args.result) writeJson(args.result, result);
     console.log(JSON.stringify(result));

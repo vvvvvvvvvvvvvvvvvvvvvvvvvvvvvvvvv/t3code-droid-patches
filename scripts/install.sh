@@ -6,6 +6,7 @@ set -eu
 
 REPO_DEFAULT="vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/t3code-droid-patches"
 BASE_URL_DEFAULT="https://github.com/${REPO_DEFAULT}/releases/download"
+API_BASE_URL="${T3CODE_DROID_PATCH_API_BASE:-https://api.github.com}"
 REPO="${T3CODE_DROID_PATCH_REPO:-$REPO_DEFAULT}"
 BASE_URL="${T3CODE_RELEASE_BASE_URL:-$BASE_URL_DEFAULT}"
 T3CODE_HOME="${T3CODE_HOME:-$HOME/.t3}"
@@ -68,6 +69,8 @@ need awk
 need tar
 need mktemp
 need mv
+need ln
+need readlink
 if command -v curl >/dev/null 2>&1; then
   downloader=curl
 elif command -v wget >/dev/null 2>&1; then
@@ -92,14 +95,55 @@ case "$T3CODE_HOME" in
   *) T3CODE_HOME="$(cd "$T3CODE_HOME" 2>/dev/null && pwd -P)" || fail "T3 home does not exist: $T3CODE_HOME" ;;
 esac
 BASE_URL="${BASE_URL%/}"
+API_BASE_URL="${API_BASE_URL%/}"
 
 fetch() {
-  url="$1"; output="$2"
+  _fetch_url="$1"; _fetch_output="$2"; _fetch_accept="${3:-application/octet-stream}"
   if [ "$downloader" = curl ]; then
-    curl -fsSL --retry 3 --retry-delay 1 -H "Accept: application/octet-stream" -o "$output" "$url"
+    curl -fsSL --retry 3 --retry-delay 1 \
+      -H "Accept: ${_fetch_accept}" \
+      -H "User-Agent: t3code-droid-patches" \
+      -o "$_fetch_output" "$_fetch_url"
   else
-    wget -q -O "$output" "$url"
+    if [ "$_fetch_accept" = "application/octet-stream" ]; then
+      wget -q --header="User-Agent: t3code-droid-patches" -O "$_fetch_output" "$_fetch_url"
+    else
+      wget -q --header="Accept: ${_fetch_accept}" --header="User-Agent: t3code-droid-patches" -O "$_fetch_output" "$_fetch_url"
+    fi
   fi
+}
+
+fetch_api() {
+  fetch "$1" "$2" "application/vnd.github+json"
+}
+
+validate_version() {
+  case "${1:-}" in
+    ''|*[!0-9A-Za-z.+-]*) fail "invalid version '${1:-}'" ;;
+  esac
+  printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-nightly\.[0-9]{8}\.[0-9]+)?(\+droid\.[1-9][0-9]*)?$' ||
+    fail "invalid version '$1'"
+}
+
+fetch_release_tags() {
+  _tags_output="$1"
+  : > "$_tags_output"
+  _tags_page=1
+  while [ "$_tags_page" -le 10 ]; do
+    _tags_tmp="$(mktemp)"
+    if ! fetch_api "${API_BASE_URL}/repos/${REPO}/releases?per_page=100&page=${_tags_page}" "$_tags_tmp"; then
+      rm -f "$_tags_tmp"
+      return 1
+    fi
+    _tags_count="$(grep -o '"tag_name"' "$_tags_tmp" | wc -l | tr -d ' ')"
+    [ "$_tags_count" -gt 0 ] || { rm -f "$_tags_tmp"; break; }
+    grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' "$_tags_tmp" |
+      sed -n 's/.*"v\([^"]*\)"/\1/p' >> "$_tags_output"
+    rm -f "$_tags_tmp"
+    [ "$_tags_count" -ge 100 ] || break
+    _tags_page=$((_tags_page + 1))
+  done
+  [ -s "$_tags_output" ]
 }
 
 json_string() {
@@ -128,25 +172,36 @@ current_version() {
 
 latest_patched_version_for() {
   base="$1"
-  tmp_index="$(mktemp)"
-  if ! fetch "https://api.github.com/repos/${REPO}/releases?per_page=100" "$tmp_index"; then
-    rm -f "$tmp_index"
+  tmp_feed="$(mktemp)"
+  if fetch "${BASE_URL}/droid-patch-feed/stable.json" "$tmp_feed"; then
+    feed_upstream="$(json_string upstreamVersion "$tmp_feed")"
+    feed_version="$(json_string version "$tmp_feed")"
+    rm -f "$tmp_feed"
+    if [ "$feed_upstream" = "$base" ] && [ -n "$feed_version" ]; then
+      printf '%s\n' "$feed_version"
+      return 0
+    fi
+  else
+    rm -f "$tmp_feed"
+  fi
+  tmp_tags="$(mktemp)"
+  if ! fetch_release_tags "$tmp_tags"; then
+    rm -f "$tmp_tags"
     return 1
   fi
-  sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' "$tmp_index" |
-    awk -v base="$base" '
-      BEGIN { best = -1; besttag = "" }
-      $0 == base {
-        if (0 > best) { best = 0; besttag = $0 }
-        next
-      }
-      index($0, base "+droid.") == 1 {
-        rev = substr($0, length(base) + 8) + 0
-        if (rev > best) { best = rev; besttag = $0 }
-      }
-      END { if (besttag != "") print besttag }
-    '
-  rm -f "$tmp_index"
+  awk -v base="$base" '
+    BEGIN { best = -1; besttag = "" }
+    $0 == base {
+      if (0 > best) { best = 0; besttag = $0 }
+      next
+    }
+    index($0, base "+droid.") == 1 {
+      rev = substr($0, length(base) + 8) + 0
+      if (rev > best) { best = rev; besttag = $0 }
+    }
+    END { if (besttag != "") print besttag }
+  ' "$tmp_tags"
+  rm -f "$tmp_tags"
 }
 
 latest_patched_version() {
@@ -161,13 +216,30 @@ latest_patched_version() {
   else
     rm -f "$tmp_feed"
   fi
-  tmp_index="$(mktemp)"
-  if ! fetch "https://api.github.com/repos/${REPO}/releases?per_page=100" "$tmp_index"; then
-    rm -f "$tmp_index"
+  tmp_tags="$(mktemp)"
+  if ! fetch_release_tags "$tmp_tags"; then
+    rm -f "$tmp_tags"
     return 1
   fi
-  sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$tmp_index" | head -n 1
-  rm -f "$tmp_index"
+  awk '
+    function droid_rev(tag) {
+      if (index(tag, "+droid.") == 0) return 0
+      return substr(tag, index(tag, "+droid.") + 7) + 0
+    }
+    /^[0-9]+\.[0-9]+\.[0-9]+(\+droid\.[0-9]+)?$/ {
+      base = $0
+      sub(/\+droid\.[0-9]+$/, "", base)
+      n = split(base, parts, ".")
+      major = parts[1] + 0; minor = parts[2] + 0; patch = parts[3] + 0
+      rev = droid_rev($0)
+      if (major > bmaj || (major == bmaj && (minor > bmin || (minor == bmin && (patch > bpat || (patch == bpat && rev > brev)))))) {
+        bmaj = major; bmin = minor; bpat = patch; brev = rev; best = $0
+      }
+    }
+    BEGIN { bmaj = -1; bmin = -1; bpat = -1; brev = -1; best = "" }
+    END { if (best != "") print best }
+  ' "$tmp_tags"
+  rm -f "$tmp_tags"
 }
 
 upsert_service_env() {
@@ -186,6 +258,10 @@ upsert_service_env() {
   mv "$tmp" "$file"
 }
 
+shell_single_quote() {
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
+
 repoint_standard_launcher() {
   launcher="${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}/t3"
   target="$VERSIONS_DIR/$VERSION/t3"
@@ -195,22 +271,18 @@ repoint_standard_launcher() {
     case "$link_target" in
       *"/runtime/versions/"*"/t3")
         tmp_link="${launcher}.new.$$"
-        ln -sf "$target" "$tmp_link" && mv -f "$tmp_link" "$launcher" ;;
+        ln -s "$target" "$tmp_link" && mv -f "$tmp_link" "$launcher" ;;
     esac
     return 0
   fi
   [ -f "$launcher" ] || return 0
-  contents="$(cat "$launcher" 2>/dev/null || true)"
-  case "$contents" in
-    *"/runtime/versions/"*"/t3"*)
-      if printf '%s\n' "$contents" | grep -q "exec '.*runtime/versions/.*/t3'"; then
-        tmp_launcher="${launcher}.new.$$"
-        printf "#!/bin/sh\nexec '%s' \"\$@\"\n" "$target" > "$tmp_launcher"
-        chmod 755 "$tmp_launcher"
-        mv -f "$tmp_launcher" "$launcher"
-      fi
-      ;;
-  esac
+  if grep -Eq "(^|[[:space:]'\"])exec '.*runtime/versions/.*/t3'" "$launcher" 2>/dev/null; then
+    tmp_launcher="${launcher}.new.$$"
+    target_quoted="$(shell_single_quote "$target")"
+    printf "#!/bin/sh\nexec '%s' \"\$@\"\n" "$target_quoted" > "$tmp_launcher"
+    chmod 755 "$tmp_launcher"
+    mv -f "$tmp_launcher" "$launcher"
+  fi
 }
 
 # Resolve paths before any changes.
@@ -231,6 +303,7 @@ CURRENT_VERSION="$(current_version || true)"
 if [ -z "$VERSION" ]; then
   if [ -n "$CURRENT_VERSION" ]; then
     CURRENT_BASE="${CURRENT_VERSION%%+*}"
+    validate_version "$CURRENT_BASE"
     VERSION="$(latest_patched_version_for "$CURRENT_BASE" || true)"
     [ -n "$VERSION" ] || VERSION="$CURRENT_BASE"
   else
@@ -238,21 +311,23 @@ if [ -z "$VERSION" ]; then
     [ -n "$VERSION" ] || fail "could not determine an installed version; pass --version"
   fi
 fi
-case "$VERSION" in
-  *[!0-9A-Za-z.+-]*) fail "invalid version '$VERSION'" ;;
-esac
+validate_version "$VERSION"
 
 STAGING=""
-SWITCHED=0
+MUTATED=0
 HAD_UNIT=0
 HAD_STATE=0
 HAD_ENV=0
 OLD_RUNTIME_BACKUP=""
+OLD_RUNTIME_MOVED=0
+NEW_RUNTIME_INSTALLED=0
+SERVICE_INSTALL_ATTEMPTED=0
 BACKUP_DIR=""
 SERVICE_WAS_ACTIVE=0
 CHANGED_LAUNCHER=0
 LAUNCHER_PATH="${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}/t3"
 LAUNCHER_BACKUP=""
+LAUNCHER_WAS_SYMLINK=0
 
 cleanup() {
   if [ -n "$STAGING" ] && [ -d "$STAGING" ]; then
@@ -265,28 +340,38 @@ rollback() {
   set +e
   echo "t3-droid install: rolling back to the previous installation..." >&2
   systemctl --user stop t3code.service >/dev/null 2>&1 || true
-  if [ -n "$VERSIONS_DIR" ] && [ -d "$VERSIONS_DIR/$VERSION" ]; then
+  if [ "$NEW_RUNTIME_INSTALLED" = 1 ] && [ -n "$VERSIONS_DIR" ] && [ -d "$VERSIONS_DIR/$VERSION" ]; then
     rm -rf "$VERSIONS_DIR/$VERSION"
   fi
-  if [ -n "$OLD_RUNTIME_BACKUP" ] && [ -e "$OLD_RUNTIME_BACKUP" ]; then
+  if [ "$OLD_RUNTIME_MOVED" = 1 ] && [ -n "$OLD_RUNTIME_BACKUP" ] && [ -e "$OLD_RUNTIME_BACKUP" ]; then
     mkdir -p "$VERSIONS_DIR"
+    rm -rf "$VERSIONS_DIR/$VERSION"
     mv "$OLD_RUNTIME_BACKUP" "$VERSIONS_DIR/$VERSION"
   fi
   if [ "$HAD_UNIT" = 1 ] && [ -f "$BACKUP_DIR/t3code.service" ]; then
     mkdir -p "$(dirname "$UNIT_PATH")"
     cp -p "$BACKUP_DIR/t3code.service" "$UNIT_PATH"
+  elif [ "$HAD_UNIT" = 0 ] && [ "$SERVICE_INSTALL_ATTEMPTED" = 1 ]; then
+    rm -f "$UNIT_PATH"
   fi
   if [ "$HAD_STATE" = 1 ] && [ -f "$BACKUP_DIR/service-state.json" ]; then
     mkdir -p "$(dirname "$STATE_PATH")"
     cp -p "$BACKUP_DIR/service-state.json" "$STATE_PATH"
+  elif [ "$HAD_STATE" = 0 ] && [ "$SERVICE_INSTALL_ATTEMPTED" = 1 ]; then
+    rm -f "$STATE_PATH"
   fi
   if [ "$HAD_ENV" = 1 ] && [ -f "$BACKUP_DIR/service.env" ]; then
     cp -p "$BACKUP_DIR/service.env" "$ENV_PATH"
   elif [ "$HAD_ENV" = 0 ] && [ -f "$ENV_PATH" ]; then
     rm -f "$ENV_PATH"
   fi
-  if [ "$CHANGED_LAUNCHER" = 1 ] && [ -f "$LAUNCHER_BACKUP" ]; then
-    cp -p "$LAUNCHER_BACKUP" "$LAUNCHER_PATH"
+  if [ "$CHANGED_LAUNCHER" = 1 ] && [ -n "$LAUNCHER_BACKUP" ] && [ -e "$LAUNCHER_BACKUP" ]; then
+    if [ "$LAUNCHER_WAS_SYMLINK" = 1 ]; then
+      rm -f "$LAUNCHER_PATH"
+      ln -s "$(cat "$LAUNCHER_BACKUP")" "$LAUNCHER_PATH"
+    else
+      cp -p "$LAUNCHER_BACKUP" "$LAUNCHER_PATH"
+    fi
   fi
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   if [ "$SERVICE_WAS_ACTIVE" = 1 ]; then
@@ -300,7 +385,7 @@ rollback() {
 on_exit() {
   status="$?"
   trap - EXIT
-  if [ "$status" -ne 0 ] && [ "$SWITCHED" = 1 ]; then
+  if [ "$status" -ne 0 ] && [ "$MUTATED" = 1 ]; then
     rollback
   fi
   cleanup
@@ -397,9 +482,26 @@ if [ -f "$SETTINGS_PATH" ]; then
   settings_hash_before="$(checksum_file "$SETTINGS_PATH")"
 fi
 if [ -e "$LAUNCHER_PATH" ] || [ -L "$LAUNCHER_PATH" ]; then
-  cp -p "$LAUNCHER_PATH" "$BACKUP_DIR/t3-launcher" 2>/dev/null && LAUNCHER_BACKUP="$BACKUP_DIR/t3-launcher" || true
+  if [ -L "$LAUNCHER_PATH" ]; then
+    LAUNCHER_WAS_SYMLINK=1
+    if readlink "$LAUNCHER_PATH" > "$BACKUP_DIR/t3-launcher-link" 2>/dev/null; then
+      LAUNCHER_BACKUP="$BACKUP_DIR/t3-launcher-link"
+    fi
+  elif cp -p "$LAUNCHER_PATH" "$BACKUP_DIR/t3-launcher" 2>/dev/null; then
+    LAUNCHER_BACKUP="$BACKUP_DIR/t3-launcher"
+  fi
 fi
+launcher_state() {
+  if [ -L "$LAUNCHER_PATH" ]; then
+    printf 'link:%s\n' "$(readlink "$LAUNCHER_PATH" 2>/dev/null || true)"
+  elif [ -f "$LAUNCHER_PATH" ]; then
+    checksum_file "$LAUNCHER_PATH"
+  else
+    printf 'absent\n'
+  fi
+}
 
+MUTATED=1
 if systemctl --user is-active --quiet t3code.service 2>/dev/null; then
   SERVICE_WAS_ACTIVE=1
   echo "[3/6] Stopping the existing T3 Code service"
@@ -419,21 +521,23 @@ mkdir -p "$VERSIONS_DIR"
 if [ -e "$VERSIONS_DIR/$VERSION" ] || [ -L "$VERSIONS_DIR/$VERSION" ]; then
   OLD_RUNTIME_BACKUP="$BACKUP_DIR/runtime-$VERSION"
   mv "$VERSIONS_DIR/$VERSION" "$OLD_RUNTIME_BACKUP"
+  OLD_RUNTIME_MOVED=1
 fi
 mv "$PAYLOAD" "$VERSIONS_DIR/$VERSION"
-SWITCHED=1
+NEW_RUNTIME_INSTALLED=1
 
 upsert_service_env "$ENV_PATH" T3CODE_RELEASE_BASE_URL "$BASE_URL"
 
 echo "[5/6] Pointing the native boot service at t3@${VERSION}"
+SERVICE_INSTALL_ATTEMPTED=1
 T3CODE_HOME="$T3CODE_HOME" T3CODE_RELEASE_BASE_URL="$BASE_URL" \
   "$VERSIONS_DIR/$VERSION/t3" service install --base-dir "$T3CODE_HOME"
 
 # Update only an unedited T3 launcher that points into this home's runtime versions.
 if [ -f "$LAUNCHER_PATH" ] || [ -L "$LAUNCHER_PATH" ]; then
-  before_launcher="$(cat "$LAUNCHER_PATH" 2>/dev/null || true)"
+  before_launcher="$(launcher_state)"
   repoint_standard_launcher
-  after_launcher="$(cat "$LAUNCHER_PATH" 2>/dev/null || true)"
+  after_launcher="$(launcher_state)"
   [ "$before_launcher" = "$after_launcher" ] || CHANGED_LAUNCHER=1
 fi
 
@@ -481,7 +585,7 @@ if [ -f "$SETTINGS_PATH" ]; then
   grep -q '"usageLimitSources"' "$SETTINGS_PATH" 2>/dev/null || true
 fi
 
-SWITCHED=0
+MUTATED=0
 echo "Migrated T3 Code to the Factory Droid patch release t3@${VERSION}."
 echo "  Home: ${T3CODE_HOME}"
 echo "  Release mirror: ${BASE_URL}"

@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 import { MANIFEST_ASSET_NAMES, parseArgs, readJson } from "./lib/catalog.mjs";
 
@@ -66,7 +67,41 @@ function filesContain(directory, needle) {
   return false;
 }
 
-export async function smokePackagedRuntime({ archive, expectVersion, manifestPath }) {
+const CONNECT_KEYS = [
+  "T3CODE_CLERK_PUBLISHABLE_KEY",
+  "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+  "T3CODE_RELAY_URL",
+];
+const DEFAULT_CONNECT_VALUES = {
+  T3CODE_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsudDMuY29kZXMk",
+  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "hzxSgY2cH10sDU2r",
+  T3CODE_RELAY_URL: "https://relay.t3.codes",
+};
+
+function readConnectValues(filePath) {
+  const values = {};
+  for (const line of NodeFS.readFileSync(filePath, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    const index = trimmed.indexOf("=");
+    if (index === -1) continue;
+    const key = trimmed.slice(0, index).trim();
+    if (!CONNECT_KEYS.includes(key)) continue;
+    let value = trimmed.slice(index + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    } else {
+      value = value.replace(/\s+#.*$/, "").trim();
+    }
+    if (value.length > 0) values[key] = value;
+  }
+  return values;
+}
+
+export async function smokePackagedRuntime({ archive, expectVersion, manifestPath, connectEnvPath }) {
   archive = NodePath.resolve(archive);
   const assetDir = NodePath.dirname(archive);
   if (!manifestPath) {
@@ -139,12 +174,21 @@ export async function smokePackagedRuntime({ archive, expectVersion, manifestPat
     for (const expected of [
       "Refusing to replace this Factory Droid patched server",
       "Factory Droid history could not be read.",
-      "pk_live_Y2xlcmsudDMuY29kZXMk",
-      "hzxSgY2cH10sDU2r",
-      "https://relay.t3.codes",
+      "missing the packaged patch marker",
+      "patched release was found in the Factory Droid patch mirror.",
     ]) {
       if (!binaryBytes.includes(Buffer.from(expected))) {
-        fail(`packaged server binary is missing expected build string: ${expected}`);
+        fail(`packaged server binary is missing patch string: ${expected}`);
+      }
+    }
+    const connectValues =
+      connectEnvPath === undefined
+        ? DEFAULT_CONNECT_VALUES
+        : { ...DEFAULT_CONNECT_VALUES, ...readConnectValues(connectEnvPath) };
+    for (const key of CONNECT_KEYS) {
+      const expected = connectValues[key];
+      if (!binaryBytes.includes(Buffer.from(expected))) {
+        fail(`packaged server binary is missing public T3 Connect value ${key}=${expected}`);
       }
     }
 
@@ -227,14 +271,13 @@ export async function smokePackagedRuntime({ archive, expectVersion, manifestPat
 
 const isMain =
   process.argv[1] !== undefined &&
-  NodePath.resolve(process.argv[1]) ===
-    NodePath.resolve(new URL(import.meta.url).pathname.replaceAll("%20", " "));
+  NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url));
 if (isMain) {
   try {
     const args = parseArgs();
     if (args.help || !args.archive || !args["expect-version"]) {
       console.error(
-        "usage: node scripts/smoke-packaged-runtime.mjs --archive <tar.gz> --expect-version <version> [--manifest <json>]",
+        "usage: node scripts/smoke-packaged-runtime.mjs --archive <tar.gz> --expect-version <version> [--manifest <json>] [--connect-env <env-file>]",
       );
       process.exit(args.help ? 0 : 2);
     }
@@ -242,6 +285,7 @@ if (isMain) {
       archive: args.archive,
       expectVersion: args["expect-version"],
       manifestPath: args.manifest,
+      connectEnvPath: args["connect-env"],
     });
     console.log(JSON.stringify(result));
   } catch (error) {

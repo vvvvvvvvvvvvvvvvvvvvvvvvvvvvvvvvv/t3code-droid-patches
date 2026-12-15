@@ -42,9 +42,13 @@ jobs:
           node -e "JSON.parse(require('node:fs').readFileSync('tests/upstream-focused.json', 'utf8'))"
 
   upstream-patches:
-    name: Apply patches and run upstream regressions
+    name: Apply patches and run upstream regressions (${{ matrix.track }})
     runs-on: ubuntu-22.04
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        track: [stable, nightly]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,21 +61,26 @@ jobs:
           cache: false
           run-install: false
 
-      - name: Resolve latest stable upstream tag
+      - name: Resolve latest upstream tag
         id: upstream
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRACK: ${{ matrix.track }}
         run: |
           node --input-type=module - <<'NODE' >> "$GITHUB_OUTPUT"
-          const response = await fetch('https://api.github.com/repos/pingdotgg/t3code/releases?per_page=30', {
+          const response = await fetch('https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100', {
             headers: { Accept: 'application/vnd.github+json', ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const releases = await response.json();
-          const stable = releases.find((release) => !release.draft && /^v\d+\.\d+\.\d+$/.test(release.tag_name));
-          if (!stable) throw new Error('No stable upstream release found');
-          console.log(`tag=${stable.tag_name}`);
+          const track = process.env.TRACK;
+          const pattern = track === 'nightly'
+            ? /^v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/
+            : /^v\d+\.\d+\.\d+$/;
+          const release = releases.find((candidate) => !candidate.draft && pattern.test(candidate.tag_name));
+          if (!release) throw new Error(`No ${track} upstream release found`);
+          console.log(`tag=${release.tag_name}`);
           NODE
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Prepare upstream checkout
         run: |

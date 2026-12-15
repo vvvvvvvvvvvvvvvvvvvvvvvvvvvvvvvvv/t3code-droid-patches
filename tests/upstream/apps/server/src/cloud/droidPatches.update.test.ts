@@ -4,13 +4,18 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { cliReleaseChannelOf, crossesReleaseTrack } from "@t3tools/shared/cliRelease";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
+  DROID_PATCH_MARKER_ENV,
   DROID_PATCH_MARKER_RELATIVE_PATH,
   droidPatchFeedUrl,
   droidPatchManifestsMatch,
+  readCurrentDroidPatchMarkerState,
   readDroidPatchMarkerAt,
+  readDroidPatchMarkerStateAt,
   resolveDroidPatchFeedVersion,
   resolveDroidReleaseBaseUrl,
   type DroidPatchManifest,
@@ -41,8 +46,24 @@ describe("Factory Droid patch distribution update safety", () => {
       yield* fs.writeFileString(markerPath, JSON.stringify(marker));
 
       expect(yield* readDroidPatchMarkerAt(fs, path, runtimeDir)).toEqual(marker);
+      expect(yield* readDroidPatchMarkerStateAt(fs, path, runtimeDir)).toEqual({
+        _tag: "valid",
+        marker,
+      });
       yield* fs.writeFileString(markerPath, JSON.stringify({ ...marker, patchRevision: "bad" }));
       expect(yield* readDroidPatchMarkerAt(fs, path, runtimeDir)).toBeUndefined();
+      expect((yield* readDroidPatchMarkerStateAt(fs, path, runtimeDir))._tag).toBe("invalid");
+      const missingOverride = yield* readCurrentDroidPatchMarkerState(fs, path).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          [DROID_PATCH_MARKER_ENV]: path.join(runtimeDir, "missing-marker.json"),
+        }),
+      );
+      expect(missingOverride._tag).toBe("invalid");
+      yield* fs.writeFileString(markerPath, JSON.stringify(marker));
+      const validOverride = yield* readCurrentDroidPatchMarkerState(fs, path).pipe(
+        Effect.provideService(HostProcess.Environment, { [DROID_PATCH_MARKER_ENV]: markerPath }),
+      );
+      expect(validOverride).toEqual({ _tag: "valid", marker });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -54,16 +75,28 @@ describe("Factory Droid patch distribution update safety", () => {
     expect(
       resolveDroidReleaseBaseUrl("https://mirror.example.com/download", marker),
     ).toEqual({ baseUrl: "https://mirror.example.com/download" });
-    const stock = resolveDroidReleaseBaseUrl(
+    for (const stockUrl of [
       "https://github.com/pingdotgg/t3code/releases/download",
-      marker,
-    );
-    expect(stock.baseUrl).toBe("https://github.com/pingdotgg/t3code/releases/download");
-    expect(stock.refusal).toContain("Refusing to replace");
+      "https://github.com/PingDotGG/T3Code/releases/download/",
+      "https://github.com/pingdotgg/t3code/releases/download?x=1",
+    ]) {
+      const stock = resolveDroidReleaseBaseUrl(stockUrl, marker);
+      expect(stock.refusal).toContain("Refusing to replace");
+    }
+    const stockMarker = resolveDroidReleaseBaseUrl(undefined, {
+      ...marker,
+      releaseBaseUrl: "https://github.com/pingdotgg/t3code/releases/download",
+    });
+    expect(stockMarker.refusal).toContain("Refusing to replace");
     // Stock binaries keep upstream behavior because they have no marker.
     expect(
       resolveDroidReleaseBaseUrl("https://github.com/pingdotgg/t3code/releases/download", undefined),
     ).toEqual({ baseUrl: "https://github.com/pingdotgg/t3code/releases/download" });
+  });
+
+  it("keeps official client version comparison equal across droid revisions", () => {
+    expect(compareSemverVersions("0.1.16+droid.2", "0.1.16")).toBe(0);
+    expect(compareSemverVersions("0.1.17-nightly.20261214.6214+droid.2", "0.1.17-nightly.20261214.6214")).toBe(0);
   });
 
   it("orders same-upstream-version droid patch revisions without changing upstream semantics", () => {

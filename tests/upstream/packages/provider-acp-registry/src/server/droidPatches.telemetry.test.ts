@@ -25,6 +25,9 @@ type UsageReader = {
     readonly windowStartMs: number;
     readonly retentionCutoffMs: number;
     readonly awaitRefresh: boolean;
+    readonly fromMemory?: boolean;
+    readonly maxStaleMs?: number;
+    readonly stateDir?: string;
   }) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, unknown, never>;
 };
 
@@ -50,54 +53,81 @@ describe("Factory Droid usage telemetry", () => {
       const path = yield* Path.Path;
       const home = yield* fs.makeTempDirectoryScoped({ prefix: "factory-usage-test-" });
       const sessions = path.join(home, "factory", "sessions");
-      yield* writeJson(path.join(sessions, "project-a", "ses-1.settings.json"), {
-        model: "claude-opus-5-5",
-        providerLockTimestamp: "2026-12-04T02:40:33.351Z",
-        tokenUsage: {
-          inputTokens: 1549,
-          outputTokens: 48,
-          cacheCreationTokens: 8779,
-          cacheReadTokens: 16454,
-          thinkingTokens: 10,
-          factoryCredits: 566,
-          byModel: {
-            "claude-opus-5-5": {
-              inputTokens: 1500,
-              outputTokens: 24,
-              cacheCreationTokens: 8779,
-              cacheReadTokens: 16454,
-              thinkingTokens: 10,
-              factoryCredits: 537,
-            },
-            "claude-sonnet-5-5": {
-              inputTokens: 49,
-              outputTokens: 24,
-              cacheReadTokens: 512,
-              thinkingTokens: 0,
-              factoryCredits: 29,
+      const writeSettings = Effect.fn(function* (
+        filePath: string,
+        body: unknown,
+        modifiedAt: string,
+      ) {
+        yield* writeJson(filePath, body);
+        const modified = new Date(modifiedAt);
+        yield* fs.utimes(filePath, modified, modified);
+      });
+      const sesOne = path.join(sessions, "project-a", "ses-1.settings.json");
+      yield* writeSettings(
+        sesOne,
+        {
+          model: "claude-opus-5-5",
+          // Provider lock time can predate later turns; the file mtime tracks usage updates.
+          providerLockTimestamp: "2026-11-01T00:00:00.000Z",
+          tokenUsage: {
+            inputTokens: 1549,
+            outputTokens: 48,
+            cacheCreationTokens: 8779,
+            cacheReadTokens: 16454,
+            thinkingTokens: 10,
+            factoryCredits: 566,
+            byModel: {
+              "claude-opus-5-5": {
+                inputTokens: 1500,
+                outputTokens: 24,
+                cacheCreationTokens: 8779,
+                cacheReadTokens: 16454,
+                thinkingTokens: 10,
+                factoryCredits: 537,
+              },
+              "claude-sonnet-5-5": {
+                inputTokens: 49,
+                outputTokens: 24,
+                cacheReadTokens: 512,
+                thinkingTokens: 0,
+                factoryCredits: 29,
+              },
             },
           },
         },
-      });
+        "2026-12-04T02:40:33.351Z",
+      );
       // Subagent sessions are included in the parent's inclusive usage and must not double-count.
-      yield* writeJson(path.join(sessions, "project-b", "ses-sub.settings.json"), {
-        model: "claude-opus-5-5",
-        callingSessionId: "ses-1",
-        providerLockTimestamp: "2026-12-04T03:00:00.000Z",
-        tokenUsage: { inputTokens: 9_999, outputTokens: 9_999 },
-      });
+      yield* writeSettings(
+        path.join(sessions, "project-b", "ses-sub.settings.json"),
+        {
+          model: "claude-opus-5-5",
+          callingSessionId: "ses-1",
+          providerLockTimestamp: "2026-12-04T03:00:00.000Z",
+          tokenUsage: { inputTokens: 9_999, outputTokens: 9_999 },
+        },
+        "2026-12-04T03:00:00.000Z",
+      );
       // Session without a model breakdown still records its session model.
-      yield* writeJson(path.join(sessions, "project-b", "ses-old.settings.json"), {
-        model: "glm-5.3-flash",
-        providerLockTimestamp: "2026-12-04T04:00:00.000Z",
-        tokenUsage: { inputTokens: 100, outputTokens: 20, thinkingTokens: 3, factoryCredits: 42 },
-      });
+      yield* writeSettings(
+        path.join(sessions, "project-b", "ses-old.settings.json"),
+        {
+          model: "glm-5.3-flash",
+          providerLockTimestamp: "2026-12-04T04:00:00.000Z",
+          tokenUsage: { inputTokens: 100, outputTokens: 20, thinkingTokens: 3, factoryCredits: 42.5 },
+        },
+        "2026-12-04T04:00:00.000Z",
+      );
       // Outside the requested window.
-      yield* writeJson(path.join(sessions, "project-b", "ses-before.settings.json"), {
-        model: "glm-5.3-flash",
-        providerLockTimestamp: "2026-10-01T00:00:00.000Z",
-        tokenUsage: { inputTokens: 100, outputTokens: 20 },
-      });
+      yield* writeSettings(
+        path.join(sessions, "project-b", "ses-before.settings.json"),
+        {
+          model: "glm-5.3-flash",
+          providerLockTimestamp: "2026-10-01T00:00:00.000Z",
+          tokenUsage: { inputTokens: 100, outputTokens: 20 },
+        },
+        "2026-10-01T00:00:00.000Z",
+      );
 
       const reader = driverUsageReader();
       if (reader.kind !== "scan" || reader.scan === undefined) {
@@ -184,11 +214,126 @@ describe("Factory Droid usage telemetry", () => {
             reasoningTokens: 3,
           },
           reportedCostUsd: null,
-          reportedCredits: 42,
+          reportedCredits: 42.5,
           speed: "standard",
           dedupeKey: "factory:ses-old",
         },
       ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("accepts nullable session fields and reloads changed session snapshots", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "factory-usage-nullable-" });
+      const sessions = path.join(home, "factory", "sessions");
+      const nullablePath = path.join(sessions, "ses-null.settings.json");
+      yield* writeJson(nullablePath, {
+        model: null,
+        providerLockTimestamp: null,
+        callingSessionId: null,
+        subagent: null,
+        tokenUsage: {
+          inputTokens: 5,
+          outputTokens: 2,
+          factoryCredits: 1.25,
+        },
+      });
+      const nullableModified = new Date("2026-12-04T05:00:00.000Z");
+      yield* fs.utimes(nullablePath, nullableModified, nullableModified);
+
+      const updatePath = path.join(sessions, "ses-update.settings.json");
+      const writeUpdate = Effect.fn(function* (inputTokens: number, modifiedAt: string) {
+        yield* writeJson(updatePath, {
+          model: "gpt-5.4",
+          providerLockTimestamp: "2026-11-01T00:00:00.000Z",
+          tokenUsage: { inputTokens, outputTokens: 1 },
+        });
+        const modified = new Date(modifiedAt);
+        yield* fs.utimes(updatePath, modified, modified);
+      });
+      yield* writeUpdate(10, "2026-12-04T06:00:00.000Z");
+
+      const reader = driverUsageReader();
+      if (reader.kind !== "scan" || reader.scan === undefined) {
+        throw new Error("Expected a scan reader");
+      }
+      const scan = (extra: { readonly fromMemory?: boolean } = {}) =>
+        reader.scan({
+          instances: [
+            {
+              instanceId: ProviderInstanceId.make("acpRegistry_factory_droid"),
+              config: settings({ agentId: "factory-droid" }),
+              environment: { FACTORY_HOME: path.join(home, "factory") },
+              configured: true,
+            },
+          ],
+          settings: DEFAULT_SERVER_SETTINGS,
+          windowStartMs: Date.parse("2026-12-01T00:00:00.000Z"),
+          retentionCutoffMs: 0,
+          awaitRefresh: true,
+          ...extra,
+        });
+      const recordsOf = (sources: ReadonlyArray<Record<string, unknown>>) =>
+        (sources[0]?.files as Array<{ records: ReadonlyArray<Record<string, unknown>> }> | null | undefined)
+          ?.flatMap((file) => file.records) ?? [];
+
+      const first = yield* scan();
+      expect(first[0]?.status).toBe("ok");
+      expect(recordsOf(first)).toEqual([
+        {
+          provider: "factory",
+          timestampMs: Date.parse("2026-12-04T05:00:00.000Z"),
+          model: "factory-unknown",
+          sessionId: "ses-null",
+          totals: {
+            uncachedInputTokens: 5,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 2,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          reportedCredits: 1.25,
+          speed: "standard",
+          dedupeKey: "factory:ses-null",
+        },
+        {
+          provider: "factory",
+          timestampMs: Date.parse("2026-12-04T06:00:00.000Z"),
+          model: "gpt-5.4",
+          sessionId: "ses-update",
+          totals: {
+            uncachedInputTokens: 10,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 1,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: "factory:ses-update",
+        },
+      ]);
+
+      yield* writeUpdate(20, "2026-12-04T07:00:00.000Z");
+      const memory = yield* scan({ fromMemory: true });
+      expect(memory[0]?.refreshing).toBe(true);
+      expect(
+        (recordsOf(memory)[1] as { readonly totals: { readonly uncachedInputTokens: number } })
+          .totals.uncachedInputTokens,
+      ).toBe(10);
+      const refreshed = yield* scan();
+      expect(
+        (recordsOf(refreshed)[1] as {
+          readonly timestampMs: number;
+          readonly totals: { readonly uncachedInputTokens: number };
+        }),
+      ).toMatchObject({
+        timestampMs: Date.parse("2026-12-04T07:00:00.000Z"),
+        totals: { uncachedInputTokens: 20 },
+      });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

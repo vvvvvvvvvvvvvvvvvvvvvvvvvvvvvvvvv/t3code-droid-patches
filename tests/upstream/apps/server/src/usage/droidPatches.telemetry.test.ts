@@ -35,14 +35,14 @@ describe("Factory Droid usage aggregation", () => {
       ...record,
       model: "deepseek-v4.1-flash",
       dedupeKey: "factory:ses-1:deepseek",
-      reportedCredits: 66,
+      reportedCredits: 66.5,
       totals: { ...record.totals, uncachedInputTokens: 10 },
     });
     const { buckets } = aggregator.finish();
     expect(
       buckets.map((bucket) => [bucket.provider, bucket.model, bucket.reportedCredits]),
     ).toEqual([
-      ["factory", "deepseek-v4.1-flash", 66],
+      ["factory", "deepseek-v4.1-flash", 66.5],
       ["factory", "glm-5.3", 1234],
     ]);
   });

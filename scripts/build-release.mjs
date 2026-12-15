@@ -13,6 +13,7 @@ import {
   sha256File,
   writeJson,
 } from "./lib/catalog.mjs";
+import { validateReleaseVersion } from "./lib/release.mjs";
 
 function commandEnv(upstreamDir, extra = {}) {
   const pathEntries = [
@@ -58,16 +59,22 @@ function loadPublicConnectEnv(upstreamDir) {
   const parsed = {};
   if (NodeFS.existsSync(examplePath)) {
     for (const line of NodeFS.readFileSync(examplePath, "utf8").split(/\r?\n/)) {
-      const match = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
-      if (!match?.[1]?.startsWith("T3CODE_")) continue;
-      let value = match[2].trim();
+      const trimmed = line.trim();
+      if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+      const index = trimmed.indexOf("=");
+      if (index === -1) continue;
+      const key = trimmed.slice(0, index).trim();
+      if (!/^[A-Z0-9_]+$/.test(key) || !key.startsWith("T3CODE_")) continue;
+      let value = trimmed.slice(index + 1).trim();
       if (
         (value.startsWith('"') && value.endsWith('"')) ||
         (value.startsWith("'") && value.endsWith("'"))
       ) {
         value = value.slice(1, -1);
+      } else {
+        value = value.replace(/\s+#.*$/, "").trim();
       }
-      if (value.length > 0) parsed[match[1]] = value;
+      if (value.length > 0) parsed[key] = value;
     }
   }
   // Public T3 Connect configuration baked into official releases; environment overrides win.
@@ -109,6 +116,7 @@ export function buildRelease(input) {
     throw new Error("Missing patchRevision/patchHash; run apply-and-test.mjs first.");
   }
   const channel = input.channel ?? "stable";
+  validateReleaseVersion(version, channel);
   const builtAt = new Date().toISOString();
   const manifest = manifestFor({
     version,
@@ -130,6 +138,7 @@ export function buildRelease(input) {
   const buildEnv = {
     ...loadPublicConnectEnv(upstreamDir),
     T3CODE_RELEASE_BASE_URL: catalog.releaseBaseUrl,
+    T3CODE_DROID_PATCH_BUILD: "1",
     T3CODE_DROID_PATCH_MARKER: undefined,
   };
   const node = process.execPath;

@@ -10,7 +10,16 @@ import {
   readJson,
   writeJson,
 } from "./lib/catalog.mjs";
-import { buildFeedEntry, shouldUpdateFeed } from "./lib/release.mjs";
+import { fetchReleaseList } from "./lib/github.mjs";
+import {
+  buildFeedEntry,
+  channelOfReleaseVersion,
+  compareReleaseVersions,
+  shouldUpdateFeed,
+  validateReleaseVersion,
+} from "./lib/release.mjs";
+
+class InvalidFeedError extends Error {}
 
 async function currentFeedVersion(releaseBaseUrl, channel) {
   if (!releaseBaseUrl) return undefined;
@@ -27,9 +36,23 @@ async function currentFeedVersion(releaseBaseUrl, channel) {
         await response.body?.cancel();
         throw new Error(`GET ${url} returned HTTP ${response.status}`);
       }
-      const feed = await response.json();
-      return typeof feed?.version === "string" ? feed.version : undefined;
+      let feed;
+      try {
+        feed = await response.json();
+      } catch {
+        throw new InvalidFeedError(`Feed at ${url} is not valid JSON.`);
+      }
+      if (typeof feed?.version !== "string" || feed.channel !== channel) {
+        throw new InvalidFeedError(`Feed at ${url} has an unexpected shape.`);
+      }
+      try {
+        validateReleaseVersion(feed.version, channel);
+      } catch (error) {
+        throw new InvalidFeedError(error instanceof Error ? error.message : String(error));
+      }
+      return feed.version;
     } catch (error) {
+      if (error instanceof InvalidFeedError) return undefined;
       lastError = error;
       if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** (attempt - 1)));
     }
@@ -37,11 +60,37 @@ async function currentFeedVersion(releaseBaseUrl, channel) {
   throw lastError;
 }
 
+async function newerPublishedRelease(repository, channel, targetVersion, releasesFixture) {
+  if (!repository && releasesFixture === undefined) return undefined;
+  const releases = await fetchReleaseList(repository, releasesFixture);
+  let newest;
+  for (const release of releases) {
+    if (release.draft === true || typeof release.tag_name !== "string") continue;
+    if (!release.tag_name.startsWith("v")) continue;
+    const version = release.tag_name.slice(1);
+    if (channelOfReleaseVersion(version) !== channel) continue;
+    if (version === targetVersion) continue;
+    const assets = new Set((release.assets ?? []).map((asset) => asset.name));
+    if (
+      !(
+        (assets.has("droid-patch-manifest.json") || assets.has("manifest.json")) &&
+        assets.has("SHA256SUMS") &&
+        assets.has(`t3-${version}-linux-x64.tar.gz`)
+      )
+    ) {
+      continue;
+    }
+    if (newest === undefined || compareReleaseVersions(version, newest) > 0) newest = version;
+  }
+  return newest;
+}
+
 export async function prepareFeed(input) {
   const manifest = readJson(input.manifest);
   if (manifest.channel !== "stable" && manifest.channel !== "nightly") {
     throw new Error(`Manifest channel must be stable or nightly, got '${manifest.channel}'.`);
   }
+  validateReleaseVersion(manifest.version, manifest.channel);
   const entry = buildFeedEntry(manifest);
   let existingVersion;
   if (input.currentFeed !== undefined) {
@@ -52,7 +101,25 @@ export async function prepareFeed(input) {
   } else if (input.releaseBaseUrl !== undefined) {
     existingVersion = await currentFeedVersion(input.releaseBaseUrl, manifest.channel);
   }
-  const update = shouldUpdateFeed(existingVersion, entry.version);
+  let update = shouldUpdateFeed(existingVersion, entry.version);
+  let reason = update
+    ? existingVersion === undefined
+      ? "no existing feed"
+      : `${entry.version} is newer than ${existingVersion}`
+    : `${entry.version} is not newer than feed ${existingVersion}`;
+  if (update && existingVersion === undefined) {
+    // A read 404 can be transient; never establish/downgrade a feed behind another published release.
+    const newestOther = await newerPublishedRelease(
+      input.repository,
+      manifest.channel,
+      entry.version,
+      input.releasesFixture,
+    );
+    if (newestOther !== undefined && compareReleaseVersions(entry.version, newestOther) <= 0) {
+      update = false;
+      reason = `${entry.version} is not newer than published release ${newestOther}`;
+    }
+  }
   const outputPath = NodePath.join(input.outputDir, `${manifest.channel}.json`);
   if (update) writeJson(outputPath, entry);
   return {
@@ -61,11 +128,7 @@ export async function prepareFeed(input) {
     version: entry.version,
     existingVersion: existingVersion ?? null,
     file: update ? outputPath : null,
-    reason: update
-      ? existingVersion === undefined
-        ? "no existing feed"
-        : `${entry.version} is newer than ${existingVersion}`
-      : `${entry.version} is not newer than feed ${existingVersion}`,
+    reason,
   };
 }
 
@@ -77,7 +140,7 @@ if (isMain) {
     const args = parseArgs();
     if (args.help || !args.manifest || !args["output-dir"]) {
       console.error(
-        "usage: node scripts/build-feed.mjs --manifest <manifest.json> --output-dir <dir> [--release-base-url <url>] [--current-feed-file <json>] [--result <json>] [--github-output]",
+        "usage: node scripts/build-feed.mjs --manifest <manifest.json> --output-dir <dir> [--repository <owner/repo>] [--release-base-url <url>] [--current-feed-file <json>] [--releases-json <fixture>] [--result <json>] [--github-output]",
       );
       process.exit(args.help ? 0 : 2);
     }
@@ -87,6 +150,8 @@ if (isMain) {
       outputDir: NodePath.resolve(args["output-dir"]),
       releaseBaseUrl: args["release-base-url"] ?? catalog.releaseBaseUrl,
       currentFeed: args["current-feed-file"] ? NodePath.resolve(args["current-feed-file"]) : undefined,
+      repository: args.repository ?? process.env.GITHUB_REPOSITORY,
+      releasesFixture: args["releases-json"],
     });
     if (args.result) writeJson(args.result, result);
     if (args["github-output"]) {

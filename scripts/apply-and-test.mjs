@@ -150,9 +150,21 @@ export function applyAndTest({
   }
 
   const focusedPath = NodePath.join(repoRoot, "tests/upstream-focused.json");
-  const focused = NodeFS.existsSync(focusedPath)
-    ? readJson(focusedPath).filter((file) => NodeFS.existsSync(NodePath.join(upstreamDir, file)))
-    : [];
+  const focusedConfigured = NodeFS.existsSync(focusedPath) ? readJson(focusedPath) : [];
+  const focused = focusedConfigured.map((file) => {
+    if (NodeFS.existsSync(NodePath.join(upstreamDir, file))) return file;
+    // Upstream renamed V2 ACP adapter test files to versionless names. Keep the
+    // configured suites running by resolving the renamed counterpart instead of
+    // silently dropping coverage when an upstream rename lands.
+    const versionless = file.replace(/(^|\/)([^/]+?)V2(\.test\.ts)$/, "$1$2$3");
+    if (versionless !== file && NodeFS.existsSync(NodePath.join(upstreamDir, versionless))) {
+      console.log(`[test] using renamed upstream test ${versionless} for ${file}`);
+      return versionless;
+    }
+    throw new Error(
+      `Focused upstream test ${file} is missing and no renamed counterpart was found. Update tests/upstream-focused.json for the current upstream layout.`,
+    );
+  });
   const regressionFiles = catalog.patches.flatMap((patch) => patch.tests ?? []);
   const finalFiles = [...new Set([...regressionFiles, ...focused])];
   if (finalFiles.length > 0) {

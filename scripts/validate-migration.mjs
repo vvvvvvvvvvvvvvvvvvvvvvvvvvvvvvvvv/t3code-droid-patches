@@ -484,12 +484,133 @@ export async function validateMigration(input) {
       );
       console.log(`[migration] subsequent native service update reached ${nextManifest.version}`);
     }
+    // Inject a service-start failure after runtime/state/unit mutation and verify full rollback.
+    const rollbackHome = NodePath.join(scratch, "rollback-home");
+    const rollbackT3Home = NodePath.join(scratch, "rollback-t3home");
+    const rollbackTmp = NodePath.join(scratch, "rollback-tmp");
+    const rollbackConfig = NodePath.join(rollbackHome, ".config");
+    const rollbackRuntime = NodePath.join(scratch, "rollback-run");
+    const rollbackData = NodePath.join(rollbackHome, ".local", "share");
+    for (const directory of [rollbackHome, rollbackT3Home, rollbackTmp, rollbackConfig, rollbackRuntime, rollbackData]) {
+      NodeFS.mkdirSync(directory, { recursive: true });
+    }
+    NodeFS.chmodSync(rollbackRuntime, 0o700);
+    const rollbackUnitPath = NodePath.join(rollbackConfig, "systemd", "user", "t3code.service");
+    const rollbackPidFile = NodePath.join(scratch, "rollback-systemd", "t3code.pid");
+    const rollbackEnabledFile = NodePath.join(scratch, "rollback-systemd", "t3code.enabled");
+    const rollbackFailStart = NodePath.join(scratch, "rollback-systemd", "fail-start");
+    const rollbackLogFile = NodePath.join(rollbackT3Home, "userdata", "logs", "boot-service.log");
+    const rollbackFakeBin = writeFakeSystemdBin({
+      binDir: NodePath.join(scratch, "rollback-bin"),
+      unitPath: rollbackUnitPath,
+      pidFile: rollbackPidFile,
+      enabledFile: rollbackEnabledFile,
+      logFile: rollbackLogFile,
+      homeDir: rollbackHome,
+      failStartFile: rollbackFailStart,
+    });
+    const rollbackPort = await findFreePort();
+    await initializeFixtureHome({
+      executable: NodePath.join(extractedTarget, "t3"),
+      t3Home: rollbackT3Home,
+      home: rollbackHome,
+      port: rollbackPort,
+      binDir: rollbackFakeBin,
+    });
+    const rollbackFixture = writeFixtureState({
+      t3Home: rollbackT3Home,
+      home: rollbackHome,
+      manifest,
+      unitPath: rollbackUnitPath,
+      port: rollbackPort,
+    });
+    NodeFS.writeFileSync(rollbackFailStart, "fail\n");
+    const rollbackEnv = {
+      PATH: `${rollbackFakeBin}:/usr/local/bin:/usr/bin:/bin`,
+      HOME: rollbackHome,
+      T3CODE_HOME: rollbackT3Home,
+      T3CODE_TELEMETRY_ENABLED: "false",
+      XDG_CONFIG_HOME: rollbackConfig,
+      XDG_DATA_HOME: rollbackData,
+      XDG_RUNTIME_DIR: rollbackRuntime,
+      TMPDIR: rollbackTmp,
+      T3CODE_INSTALL_BIN_DIR: NodePath.join(rollbackHome, ".local", "bin"),
+    };
+    const failedStart = await runCommand(
+      "sh",
+      [
+        input.installScript,
+        "--home",
+        rollbackT3Home,
+        "--version",
+        manifest.version,
+        "--base-url",
+        localServer.baseUrl,
+        "--yes",
+      ],
+      { cwd: input.repoRoot, env: rollbackEnv, timeout: 120_000 },
+    );
+    assert(failedStart.status !== 0, "service-start failure migration unexpectedly succeeded");
+    assert(
+      /rolling back/.test(`${failedStart.stdout}${failedStart.stderr}`),
+      `service-start failure did not trigger rollback:\n${failedStart.stdout}${failedStart.stderr}`,
+    );
+    const rollbackState = readJson(NodePath.join(rollbackT3Home, "runtime", "service-state.json"));
+    assert(
+      rollbackState.activeVersion === manifest.upstreamVersion,
+      `rollback state is ${rollbackState.activeVersion}, expected ${manifest.upstreamVersion}`,
+    );
+    const rollbackUnit = NodeFS.readFileSync(rollbackUnitPath, "utf8");
+    assert(
+      rollbackUnit.includes(
+        NodePath.join(rollbackT3Home, "runtime", "versions", manifest.upstreamVersion, "t3"),
+      ),
+      "rollback did not restore the previous boot service unit",
+    );
+    const rollbackOldRuntime = NodePath.join(
+      rollbackT3Home,
+      "runtime",
+      "versions",
+      manifest.upstreamVersion,
+      "t3",
+    );
+    assert(
+      NodeFS.readFileSync(rollbackOldRuntime, "utf8").includes("old-stock-runtime"),
+      "rollback did not restore the previous runtime",
+    );
+    assert(
+      NodeFS.readFileSync(NodePath.join(rollbackT3Home, "service.env"), "utf8") ===
+        `${rollbackFixture.serviceEnvLines.join("\n")}\n`,
+      "rollback did not restore service.env",
+    );
+    assert(
+      NodeFS.readFileSync(rollbackFixture.oldLauncher, "utf8") ===
+        `#!/bin/sh\nexec '${NodePath.join(rollbackT3Home, "runtime", "versions", manifest.upstreamVersion, "t3")}' "$@"\n`,
+      "rollback did not restore the launcher",
+    );
+    assert(
+      sha256File(rollbackFixture.settingsPath) === rollbackFixture.preserved.settings,
+      "rollback changed settings.json",
+    );
+    if (manifest.version !== manifest.upstreamVersion) {
+      assert(
+        !NodeFS.existsSync(NodePath.join(rollbackT3Home, "runtime", "versions", manifest.version)),
+        "rollback left the failed new runtime behind",
+      );
+    }
+    await runCommand("systemctl", ["--user", "stop", "t3code.service"], {
+      env: rollbackEnv,
+      timeout: 30_000,
+    }).catch(() => undefined);
+    console.log("[migration] verified rollback after a service-start failure");
+
     return {
       ok: true,
       version: manifest.version,
       migratedRuntime: runtimeDir,
       port,
       failedUpdatePreservedService: true,
+      rollbackVerified: true,
       nextVersion: input.nextManifest ? readJson(NodePath.resolve(input.nextManifest)).version : null,
     };
   } finally {

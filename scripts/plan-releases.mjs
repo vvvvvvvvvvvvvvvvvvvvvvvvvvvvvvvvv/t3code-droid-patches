@@ -12,57 +12,16 @@ import {
   writeJson,
 } from "./lib/catalog.mjs";
 import {
-  NIGHTLY_TAG_PATTERN,
+  GITHUB_API,
+  fetchJson,
+  fetchReleaseList,
+  normalizeOurRelease,
+} from "./lib/github.mjs";
+import {
   decideReleasePlan,
   selectUpstreamTargets,
+  validateUpstreamTag,
 } from "./lib/release.mjs";
-
-const GITHUB_API = (process.env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/+$/, "");
-
-function authHeaders() {
-  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-  return {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-}
-
-async function fetchJson(url, headers = authHeaders()) {
-  let lastError;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      const response = await fetch(url, { headers });
-      if (response.status === 404) {
-        await response.body?.cancel();
-        return null;
-      }
-      if (!response.ok) {
-        const text = await response.text();
-        throw new Error(`GET ${url} returned HTTP ${response.status}: ${text.slice(0, 300)}`);
-      }
-      return await response.json();
-    } catch (error) {
-      lastError = error;
-      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** (attempt - 1)));
-    }
-  }
-  throw lastError;
-}
-
-async function fetchReleaseList(repository, fixture) {
-  if (fixture !== undefined) return readJson(fixture);
-  const releases = [];
-  for (let page = 1; page <= 10; page += 1) {
-    const pageReleases = await fetchJson(
-      `${GITHUB_API}/repos/${repository}/releases?per_page=100&page=${page}`,
-    );
-    if (pageReleases === null) return releases;
-    releases.push(...pageReleases);
-    if (pageReleases.length < 100) break;
-  }
-  return releases;
-}
 
 async function resolveUpstreamCommit(repository, tag) {
   const encodedTag = encodeURIComponent(tag);
@@ -79,38 +38,31 @@ async function resolveUpstreamCommit(repository, tag) {
   throw new Error(`Could not resolve ${tag} to a commit in ${repository}.`);
 }
 
-async function fetchManifestForRelease(release) {
-  const assets = release.assets ?? [];
-  const manifestAsset = assets.find(
-    (asset) => asset.name === "droid-patch-manifest.json" || asset.name === "manifest.json",
-  );
-  if (manifestAsset === undefined) return null;
-  if (manifestAsset.browser_download_url === undefined) return null;
-  const response = await fetch(manifestAsset.browser_download_url, {
-    headers: { Accept: "application/octet-stream" },
-    redirect: "follow",
-  });
-  if (!response.ok) return null;
-  try {
-    return await response.json();
-  } catch {
-    return null;
-  }
-}
-
 async function normalizeOurReleases(repository, fixture, upstreamVersion) {
   const raw = await fetchReleaseList(repository, fixture);
-  const neededPattern = new RegExp(`^v${upstreamVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\+droid\\.\\d+)?$`);
+  const neededPattern = new RegExp(
+    `^v${upstreamVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\+droid\\.\\d+)?$`,
+  );
   const releases = [];
   for (const release of raw) {
     if (release.draft === true || typeof release.tag_name !== "string") continue;
     const tag = release.tag_name;
-    const assets = (release.assets ?? []).map((asset) => asset.name);
-    let manifest = null;
-    if (neededPattern.test(tag)) {
-      manifest = release.manifest ?? (await fetchManifestForRelease(release));
+    const needsManifest = neededPattern.test(tag);
+    const normalized = await normalizeOurRelease(release, { fetchManifest: needsManifest });
+    if (normalized === null) continue;
+    if (normalized.manifest !== null) {
+      const expectedVersion = tag.replace(/^v/, "");
+      if (
+        typeof normalized.manifest !== "object" ||
+        normalized.manifest.version !== expectedVersion ||
+        !needsManifest
+      ) {
+        throw new Error(
+          `Release ${tag} carries a manifest for ${String(normalized.manifest?.version)}; refusing to plan against inconsistent metadata.`,
+        );
+      }
     }
-    releases.push({ tag, assets, manifest });
+    releases.push(normalized);
   }
   return releases;
 }
@@ -125,8 +77,8 @@ export async function planReleases(options) {
   let targets;
   if (options.upstreamTag !== undefined) {
     const tag = options.upstreamTag;
-    const channel = options.channel ?? (NIGHTLY_TAG_PATTERN.test(tag) ? "nightly" : "stable");
-    targets = [{ channel, upstreamTag: tag }];
+    const validated = validateUpstreamTag(tag, options.channel);
+    targets = [{ channel: validated.channel, upstreamTag: tag }];
   } else {
     const channels = (options.channels ?? "stable,nightly")
       .split(",")
@@ -145,7 +97,8 @@ export async function planReleases(options) {
 
   const plans = [];
   for (const target of targets) {
-    const upstreamVersion = target.upstreamTag.replace(/^v/, "");
+    const validatedTarget = validateUpstreamTag(target.upstreamTag, target.channel);
+    const upstreamVersion = validatedTarget.upstreamVersion;
     const upstreamCommit = options.upstreamCommit ?? (await resolveUpstreamCommit(upstreamRepository, target.upstreamTag));
     const releases = await normalizeOurReleases(repository, options.releasesFixture, upstreamVersion);
     const decision = decideReleasePlan({

@@ -107,8 +107,11 @@ node configure-t3.mjs install
 ```
 
 `install.sh` copies the bridge to
-`~/.local/share/factory-droid-quota/factory-quota-bridge.mjs`, installs a
-systemd user unit, and enables it.
+`${XDG_DATA_HOME:-~/.local/share}/factory-droid-quota/factory-quota-bridge.mjs`,
+renders the service unit with the resolved `node` executable and destination,
+and enables it. Set `FACTORY_QUOTA_NODE_BIN` to select a specific Node binary.
+The unit and settings live under `${XDG_CONFIG_HOME:-~/.config}` and
+`${T3CODE_HOME:-~/.t3}` respectively.
 
 The T3 source is:
 

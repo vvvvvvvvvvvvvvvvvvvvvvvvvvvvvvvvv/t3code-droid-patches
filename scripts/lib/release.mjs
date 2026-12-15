@@ -1,5 +1,47 @@
 export const STABLE_TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
 export const NIGHTLY_TAG_PATTERN = /^v\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/;
+export const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+(\+droid\.[1-9]\d*)?$/;
+export const NIGHTLY_VERSION_PATTERN =
+  /^\d+\.\d+\.\d+-nightly\.\d{8}\.\d+(\+droid\.[1-9]\d*)?$/;
+
+export function channelOfReleaseVersion(version) {
+  if (STABLE_VERSION_PATTERN.test(version)) return "stable";
+  if (NIGHTLY_VERSION_PATTERN.test(version)) return "nightly";
+  return undefined;
+}
+
+export function validateUpstreamTag(tag, requestedChannel) {
+  if (typeof tag !== "string" || !tag.startsWith("v")) {
+    throw new Error(`Unsupported upstream tag '${tag}'; expected vX.Y.Z or vX.Y.Z-nightly.YYYYMMDD.N.`);
+  }
+  const channel = STABLE_TAG_PATTERN.test(tag)
+    ? "stable"
+    : NIGHTLY_TAG_PATTERN.test(tag)
+      ? "nightly"
+      : undefined;
+  if (channel === undefined) {
+    throw new Error(
+      `Unsupported upstream tag '${tag}'; only stable vX.Y.Z and nightly vX.Y.Z-nightly.YYYYMMDD.N tags are distributed.`,
+    );
+  }
+  if (requestedChannel !== undefined && requestedChannel !== channel) {
+    throw new Error(`Upstream tag ${tag} is ${channel}, not requested channel ${requestedChannel}.`);
+  }
+  return { channel, upstreamVersion: tag.slice(1) };
+}
+
+export function validateReleaseVersion(version, channel) {
+  if (channel !== "stable" && channel !== "nightly") {
+    throw new Error(`Unsupported release channel '${channel}'; expected stable or nightly.`);
+  }
+  const actualChannel = channelOfReleaseVersion(version);
+  if (actualChannel !== channel) {
+    throw new Error(
+      `Release version ${version} does not match ${channel} channel${actualChannel === undefined ? "" : ` (it is ${actualChannel})`}.`,
+    );
+  }
+  return version;
+}
 
 export function parseReleaseVersion(version) {
   const [withoutBuild = version, ...buildParts] = version.split("+");

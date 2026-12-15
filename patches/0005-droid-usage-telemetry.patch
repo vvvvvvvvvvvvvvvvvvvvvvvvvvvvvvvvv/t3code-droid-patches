@@ -318,10 +318,10 @@ index 9b346c7d..e13a763a 100644
      displayName,
 diff --git a/packages/provider-acp-registry/src/server/factoryUsage.ts b/packages/provider-acp-registry/src/server/factoryUsage.ts
 new file mode 100644
-index 00000000..24ada681
+index 00000000..82a8c0e0
 --- /dev/null
 +++ b/packages/provider-acp-registry/src/server/factoryUsage.ts
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,366 @@
 +import { UsageReadError } from "@t3tools/contracts";
 +import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 +import {
@@ -332,6 +332,7 @@ index 00000000..24ada681
 +  type UsageRecord,
 +} from "@t3tools/provider-core/server/usage";
 +import * as HostProcess from "@t3tools/shared/HostProcess";
++import * as Clock from "effect/Clock";
 +import * as Effect from "effect/Effect";
 +import * as FileSystem from "effect/FileSystem";
 +import * as Option from "effect/Option";
@@ -358,11 +359,11 @@ index 00000000..24ada681
 +  byModel: Schema.optional(Schema.Unknown),
 +});
 +const FactorySessionSettings = Schema.Struct({
-+  model: Schema.optional(Schema.String),
-+  providerLockTimestamp: Schema.optional(Schema.String),
-+  callingSessionId: Schema.optional(Schema.String),
++  model: Schema.optional(Schema.NullOr(Schema.String)),
++  providerLockTimestamp: Schema.optional(Schema.NullOr(Schema.String)),
++  callingSessionId: Schema.optional(Schema.NullOr(Schema.String)),
 +  subagent: Schema.optional(Schema.Unknown),
-+  tokenUsage: Schema.optional(FactoryTokenUsage),
++  tokenUsage: Schema.optional(Schema.NullOr(FactoryTokenUsage)),
 +});
 +const decodeSettings = Schema.decodeUnknownOption(Schema.fromJsonString(FactorySessionSettings));
 +const decodeModelUsage = Schema.decodeUnknownOption(FactoryModelUsage);
@@ -376,12 +377,37 @@ index 00000000..24ada681
 +  );
 +};
 +
++interface SettingsFileEntry {
++  readonly path: string;
++  readonly size: number;
++  readonly mtimeMs: number | undefined;
++}
++
++interface CachedSettingsFile {
++  readonly size: number;
++  readonly mtimeMs: number | undefined;
++  readonly malformed: boolean;
++  readonly records: readonly UsageRecord[];
++}
++
++interface CachedRootScan {
++  readonly scannedAtMs: number;
++  readonly files: ReadonlyArray<{ readonly path: string; readonly records: readonly UsageRecord[] }> | null;
++  readonly status: "ok" | "partial" | "missing";
++  readonly message?: string;
++}
++
++// Parsed settings files keyed by path and validated by size/mtime on every scan.
++const fileCache = new Map<string, CachedSettingsFile>();
++// Recent root scans so provisional or repeated reads can reuse them without re-walking disk.
++const rootScanCache = new Map<string, CachedRootScan>();
++
 +const collectSettingsFiles = Effect.fn("factoryUsageReader.collectSettingsFiles")(function* (
 +  directory: string,
 +) {
 +  const fileSystem = yield* FileSystem.FileSystem;
 +  const path = yield* Path.Path;
-+  const files: string[] = [];
++  const files: SettingsFileEntry[] = [];
 +  const pending = [directory];
 +  while (pending.length > 0) {
 +    const current = pending.pop();
@@ -397,7 +423,13 @@ index 00000000..24ada681
 +        pending.push(candidate);
 +        continue;
 +      }
-+      if (info.value.type === "File" && name.endsWith(".settings.json")) files.push(candidate);
++      if (info.value.type === "File" && name.endsWith(".settings.json")) {
++        files.push({
++          path: candidate,
++          size: info.value.size,
++          mtimeMs: Option.getOrUndefined(info.value.mtime)?.getTime(),
++        });
++      }
 +    }
 +  }
 +  return files;
@@ -409,9 +441,7 @@ index 00000000..24ada681
 +}
 +
 +function creditCount(value: unknown): number {
-+  return typeof value === "number" && Number.isFinite(value) && value > 0
-+    ? Math.trunc(value)
-+    : 0;
++  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 +}
 +
 +function factoryRecord(input: {
@@ -457,28 +487,41 @@ index 00000000..24ada681
 +}
 +
 +const readFactoryRecords = Effect.fn("factoryUsageReader.readFactoryRecords")(function* (
-+  filePath: string,
++  file: SettingsFileEntry,
 +) {
 +  const fileSystem = yield* FileSystem.FileSystem;
 +  const path = yield* Path.Path;
-+  const raw = yield* fileSystem.readFileString(filePath).pipe(Effect.option);
-+  if (Option.isNone(raw)) return { malformed: true as const };
++  const raw = yield* fileSystem.readFileString(file.path).pipe(Effect.option);
++  if (Option.isNone(raw)) {
++    return { records: [] as const, malformed: true as const, cacheable: false as const };
++  }
 +  const decoded = decodeSettings(raw.value);
-+  if (Option.isNone(decoded)) return { malformed: true as const };
++  if (Option.isNone(decoded)) {
++    return { records: [] as const, malformed: true as const, cacheable: true as const };
++  }
 +  const settings = decoded.value;
 +  // Subagent sessions duplicate their parent's usage in `inclusiveTokenUsage`; only
 +  // exclusive `tokenUsage` from top-level sessions is counted.
-+  if (settings.callingSessionId !== undefined || settings.subagent !== undefined) {
-+    return { records: [] as const };
++  const callingSessionId = settings.callingSessionId?.trim();
++  const hasSubagent =
++    (callingSessionId !== undefined && callingSessionId.length > 0) ||
++    (settings.subagent !== undefined &&
++      settings.subagent !== null &&
++      settings.subagent !== false &&
++      settings.subagent !== "");
++  if (hasSubagent) return { records: [] as const, malformed: false as const, cacheable: true as const };
++  const usage = settings.tokenUsage ?? undefined;
++  if (usage === undefined) {
++    return { records: [] as const, malformed: false as const, cacheable: true as const };
 +  }
-+  const usage = settings.tokenUsage;
-+  if (usage === undefined) return { records: [] as const };
-+  const info = yield* fileSystem.stat(filePath).pipe(Effect.option);
-+  const timestampMs =
-+    parseTimestampMs(settings.providerLockTimestamp) ??
-+    (Option.isNone(info) ? undefined : Option.getOrUndefined(info.value.mtime)?.getTime());
-+  if (timestampMs === undefined) return { records: [] as const };
-+  const sessionId = sessionIdFromPath(filePath, path);
++  // providerLockTimestamp only reflects when the provider was locked, not the last usage
++  // update. The settings file mtime tracks the cumulative session totals; keep the lock time
++  // only as a fallback when the filesystem does not report an mtime.
++  const timestampMs = file.mtimeMs ?? parseTimestampMs(settings.providerLockTimestamp ?? undefined);
++  if (timestampMs === undefined) {
++    return { records: [] as const, malformed: false as const, cacheable: true as const };
++  }
++  const sessionId = sessionIdFromPath(file.path, path);
 +  const models = byModelUsage(usage.byModel);
 +  if (models !== undefined) {
 +    return {
@@ -492,6 +535,8 @@ index 00000000..24ada681
 +        });
 +        return record === undefined ? [] : [record];
 +      }),
++      malformed: false as const,
++      cacheable: true as const,
 +    };
 +  }
 +  const record = factoryRecord({
@@ -501,7 +546,11 @@ index 00000000..24ada681
 +    sessionId,
 +    dedupeSuffix: "",
 +  });
-+  return { records: record === undefined ? [] : [record] };
++  return {
++    records: record === undefined ? [] : [record],
++    malformed: false as const,
++    cacheable: true as const,
++  };
 +});
 +
 +function resolveFactorySessionsDir(
@@ -521,7 +570,7 @@ index 00000000..24ada681
 +  provider: "factory",
 +  includeInstance: isFactoryDroidInstance,
 +  scan: Effect.fn("factoryUsageReader.scan")(
-+    function* ({ instances, windowStartMs, retentionCutoffMs }) {
++    function* ({ instances, windowStartMs, retentionCutoffMs, fromMemory, maxStaleMs }) {
 +      const fileSystem = yield* FileSystem.FileSystem;
 +      const path = yield* Path.Path;
 +      const home = yield* HostProcess.HomeDirectory;
@@ -534,33 +583,97 @@ index 00000000..24ada681
 +        );
 +      }
 +      const cutoffMs = Math.max(windowStartMs, retentionCutoffMs);
++      const nowMs = yield* Clock.currentTimeMillis;
++      const filterFiles = (
++        files: ReadonlyArray<{ readonly path: string; readonly records: readonly UsageRecord[] }>,
++      ) =>
++        files.map((file) => ({
++          path: file.path,
++          records: file.records.filter((record) => record.timestampMs >= cutoffMs),
++        }));
 +
 +      return yield* Effect.forEach(directories, (dir) =>
 +        Effect.gen(function* () {
++          const cachedRoot = rootScanCache.get(dir);
++          const reusable =
++            cachedRoot !== undefined &&
++            (fromMemory === true ||
++              (maxStaleMs !== undefined &&
++                maxStaleMs > 0 &&
++                nowMs - cachedRoot.scannedAtMs <= maxStaleMs));
++          if (reusable) {
++            return {
++              dir,
++              files: cachedRoot.files === null ? null : filterFiles(cachedRoot.files),
++              status: cachedRoot.status,
++              ...(cachedRoot.message === undefined ? {} : { message: cachedRoot.message }),
++              ...(fromMemory === true ? { refreshing: true as const } : {}),
++            };
++          }
 +          if (!(yield* fileSystem.exists(dir).pipe(Effect.orElseSucceed(() => false)))) {
++            rootScanCache.set(dir, { scannedAtMs: nowMs, files: null, status: "missing" });
 +            return { dir, files: null, status: "missing" as const };
 +          }
 +          const info = yield* fileSystem.stat(dir).pipe(Effect.option);
 +          if (Option.isNone(info) || info.value.type !== "Directory") {
++            rootScanCache.set(dir, { scannedAtMs: nowMs, files: null, status: "missing" });
 +            return { dir, files: null, status: "missing" as const };
 +          }
-+          const settingsFiles = (yield* collectSettingsFiles(dir)).toSorted();
-+          const files: Array<{ path: string; records: UsageRecord[] }> = [];
++          const settingsFiles = (yield* collectSettingsFiles(dir)).toSorted((left, right) =>
++            left.path.localeCompare(right.path),
++          );
++          const prefix = `${dir}${path.sep}`;
++          const settingsPaths = new Set(settingsFiles.map((file) => file.path));
++          for (const cachedPath of fileCache.keys()) {
++            if (cachedPath.startsWith(prefix) && !settingsPaths.has(cachedPath)) {
++              fileCache.delete(cachedPath);
++            }
++          }
++          const files: Array<{ path: string; records: readonly UsageRecord[] }> = [];
 +          let malformed = 0;
-+          for (const filePath of settingsFiles) {
-+            const parsed = yield* readFactoryRecords(filePath);
-+            if ("malformed" in parsed) {
++          for (const file of settingsFiles) {
++            const cachedFile = fileCache.get(file.path);
++            let records: readonly UsageRecord[];
++            let fileMalformed: boolean;
++            if (
++              cachedFile !== undefined &&
++              cachedFile.size === file.size &&
++              cachedFile.mtimeMs === file.mtimeMs
++            ) {
++              records = cachedFile.records;
++              fileMalformed = cachedFile.malformed;
++            } else {
++              const parsed = yield* readFactoryRecords(file);
++              records = parsed.records;
++              fileMalformed = parsed.malformed;
++              if (parsed.cacheable) {
++                fileCache.set(file.path, {
++                  size: file.size,
++                  mtimeMs: file.mtimeMs,
++                  malformed: fileMalformed,
++                  records,
++                });
++              }
++            }
++            if (fileMalformed) {
 +              malformed += 1;
 +              continue;
 +            }
-+            const records = parsed.records.filter((record) => record.timestampMs >= cutoffMs);
-+            files.push({ path: filePath, records: [...records] });
++            files.push({ path: file.path, records });
 +          }
++          const status = malformed > 0 ? ("partial" as const) : ("ok" as const);
++          const message = malformed > 0 ? "Some Factory Droid history could not be read." : undefined;
++          rootScanCache.set(dir, {
++            scannedAtMs: nowMs,
++            files,
++            status,
++            ...(message === undefined ? {} : { message }),
++          });
 +          return {
 +            dir,
-+            files,
-+            status: malformed > 0 ? ("partial" as const) : ("ok" as const),
-+            ...(malformed > 0 ? { message: "Some Factory Droid history could not be read." } : {}),
++            files: filterFiles(files),
++            status,
++            ...(message === undefined ? {} : { message }),
 +          };
 +        }),
 +      );
