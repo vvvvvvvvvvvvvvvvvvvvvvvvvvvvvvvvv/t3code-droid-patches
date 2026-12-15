@@ -22,10 +22,14 @@ export function loadCatalog(repoRoot = REPO_ROOT) {
   return {
     ...catalog,
     repoRoot,
-    patches: catalog.patches.map((patch) => ({
-      ...patch,
-      absoluteFile: NodePath.join(repoRoot, patch.file),
-    })),
+    patches: catalog.patches.map((patch) => {
+      const files = [patch.file, ...(patch.fallbackFiles ?? [])];
+      return {
+        ...patch,
+        absoluteFile: NodePath.join(repoRoot, files[0]),
+        absoluteFiles: files.map((file) => NodePath.join(repoRoot, file)),
+      };
+    }),
   };
 }
 
@@ -51,6 +55,12 @@ export function computePatchState(catalog, env = process.env) {
     const fileHash = sha256File(patch.absoluteFile);
     patchHashes[patch.id] = fileHash;
     hash.update(`${patch.id}\0${fileHash}\0`);
+    for (const fallbackFile of patch.absoluteFiles.slice(1)) {
+      const fallbackHash = sha256File(fallbackFile);
+      const relativePath = NodePath.relative(catalog.repoRoot, fallbackFile);
+      patchHashes[`${patch.id}:${relativePath}`] = fallbackHash;
+      hash.update(`fallback:${patch.id}:${relativePath}\0${fallbackHash}\0`);
+    }
   }
   for (const relativePath of listFiles(NodePath.join(catalog.repoRoot, "tests/upstream"))) {
     const filePath = NodePath.join(catalog.repoRoot, "tests/upstream", relativePath);

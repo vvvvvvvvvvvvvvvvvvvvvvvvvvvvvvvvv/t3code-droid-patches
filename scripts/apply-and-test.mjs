@@ -163,15 +163,39 @@ export function applyAndTest({
       console.log(`[patch] ${patch.id}: distribution patch; applying`);
     }
 
-    const applyResult = run(
-      "git",
-      ["apply", "--3way", "--whitespace=nowarn", patch.absoluteFile],
-      { cwd: upstreamDir },
-    );
-    if (applyResult.status !== 0) {
-      throw new Error(
-        `Failed to apply ${patch.id} with git apply --3way:\n${outputTail(applyResult)}`,
+    const candidates = patch.absoluteFiles ?? [patch.absoluteFile];
+    let appliedFile;
+    let lastFailure;
+    for (const candidate of candidates) {
+      const checkResult = run(
+        "git",
+        ["apply", "--3way", "--check", "--whitespace=nowarn", candidate],
+        { cwd: upstreamDir },
       );
+      if (checkResult.status !== 0) {
+        lastFailure = checkResult;
+        continue;
+      }
+      const applyResult = run(
+        "git",
+        ["apply", "--3way", "--whitespace=nowarn", candidate],
+        { cwd: upstreamDir },
+      );
+      if (applyResult.status !== 0) {
+        throw new Error(
+          `Failed to apply ${patch.id} with git apply --3way:\n${outputTail(applyResult)}`,
+        );
+      }
+      appliedFile = candidate;
+      break;
+    }
+    if (appliedFile === undefined) {
+      throw new Error(
+        `Failed to apply ${patch.id} with git apply --3way:\n${outputTail(lastFailure ?? { stdout: "", stderr: "" })}`,
+      );
+    }
+    if (appliedFile !== patch.absoluteFile) {
+      console.log(`[patch] ${patch.id}: using fallback ${NodePath.basename(appliedFile)}`);
     }
     if (!applyOnly && tests.length > 0) {
       const afterApply = runTests(upstreamDir, tests, `post-apply check ${patch.id}`);
@@ -184,7 +208,7 @@ export function applyAndTest({
     appliedPatches.push(patch.id);
     appliedPatchDetails.push({
       id: patch.id,
-      sha256: sha256File(patch.absoluteFile),
+      sha256: sha256File(appliedFile),
       baseCommit: patch.baseCommit,
       issues: patch.issues,
     });

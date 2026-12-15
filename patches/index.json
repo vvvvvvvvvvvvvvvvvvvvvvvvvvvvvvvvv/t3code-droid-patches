@@ -89,6 +89,9 @@
       "tests": [
         "apps/server/src/cloud/droidPatches.update.test.ts",
         "apps/server/src/cloud/droidPatches.pinnedRuntime.test.ts"
+      ],
+      "fallbackFiles": [
+        "patches/0006-droid-update-safety.legacy.patch"
       ]
     }
   ]
