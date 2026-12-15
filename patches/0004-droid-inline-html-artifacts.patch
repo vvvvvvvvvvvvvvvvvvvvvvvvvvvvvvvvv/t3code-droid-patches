@@ -1,20 +1,17 @@
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..bff213b444c078bbba40158cccf023c07074b682 100644
+index 7c821d8a..aaf7dce8 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -41,7 +41,10 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+@@ -41,7 +41,7 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
  import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
  import { parseGrepOutput } from "@t3tools/shared/grepOutput";
  import * as HostProcess from "@t3tools/shared/HostProcess";
 -import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
-+import {
-+  HTML_RENDER_TOOL_NAME,
-+  type HtmlRenderReference,
-+} from "@t3tools/shared/htmlRender";
++import { HTML_RENDER_TOOL_NAME, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
  import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
  import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
  import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
-@@ -2129,6 +2132,8 @@ interface ActiveAcpTurn {
+@@ -2131,6 +2131,8 @@ interface ActiveAcpTurn {
    readonly blockedInputRecoveryKeys: Set<string>;
    /** `${toolCallId}\0${tool}\0${inputHash}` keys already tried for input-only recovery. */
    readonly attemptedInputRecoveryKeys: Set<string>;
@@ -23,7 +20,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..bff213b444c078bbba40158cccf023c0
    /** Tools the agent failed after Stop; later updates keep them interrupted. */
    readonly stoppedToolCallIds: Set<string>;
    readonly toolUpdatesSkipped: Map<string, number>;
-@@ -6768,6 +6773,31 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -6820,6 +6822,31 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                toolCall.toolCallId,
              ),
            });
@@ -55,7 +52,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..bff213b444c078bbba40158cccf023c0
            let turnItem: OrchestrationV2TurnItem;
            if (toolCall.toolCallId.startsWith("acp-compaction:")) {
              const summary =
-@@ -6956,6 +6986,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -7008,6 +7035,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
              yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
              yield* rearmDeferredFinalize(context);
              return;
@@ -72,7 +69,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..bff213b444c078bbba40158cccf023c0
            } else {
              turnItem = buildAcpStandardToolTurnItem({
                base,
-@@ -12321,6 +12361,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -12412,6 +12449,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                drainedToolResultKeys: new Set(),
                blockedInputRecoveryKeys: new Set(),
                attemptedInputRecoveryKeys: new Set(),
@@ -81,7 +78,7 @@ index ada59dd3663476ac5220b9d668cbe3fc211ec0bd..bff213b444c078bbba40158cccf023c0
                toolUpdatesSkipped: new Map(),
                toolStartedAt: new Map(),
 diff --git a/packages/provider-acp/src/server/runtimeModel.ts b/packages/provider-acp/src/server/runtimeModel.ts
-index a87064b98bc7caa9a78c6d10752900b6934b0619..05479e2b1c9b17183cdf1ff10d78f05f9896a83e 100644
+index a87064b9..05479e2b 100644
 --- a/packages/provider-acp/src/server/runtimeModel.ts
 +++ b/packages/provider-acp/src/server/runtimeModel.ts
 @@ -1224,6 +1224,13 @@ export function extractMcpToolCallIdentity(
@@ -99,7 +96,7 @@ index a87064b98bc7caa9a78c6d10752900b6934b0619..05479e2b1c9b17183cdf1ff10d78f05f
    const gooseToolCall = isRecord(meta?.goose)
      ? isRecord(meta.goose.toolCall)
 diff --git a/packages/shared/src/toolOutput.ts b/packages/shared/src/toolOutput.ts
-index cf76d3b4e550920b05bddc82ac8d3c4c9b8fbf6c..a8728a8e3bb5870a742821b7d17d2474d5df7c99 100644
+index cf76d3b4..a8728a8e 100644
 --- a/packages/shared/src/toolOutput.ts
 +++ b/packages/shared/src/toolOutput.ts
 @@ -122,6 +122,15 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result

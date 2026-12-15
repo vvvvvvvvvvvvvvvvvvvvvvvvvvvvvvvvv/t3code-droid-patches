@@ -138,7 +138,9 @@ Update behavior:
 ## Repository layout
 
 - `patches/index.json` — patch catalog: file, base tag/commit, issues, summary,
-  behavioral test files, and `alwaysApply` for the distribution patch.
+  behavioral test files, `alwaysApply` for the distribution patch, and optional
+  `fallbackFiles` variants selected by three-way applicability when upstream
+  layouts differ across tracks.
 - `patches/*.patch` — independent Git patches against upstream `v0.1.16`
   (`64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`).
 - `tests/upstream/` — behavioral regression tests copied into the upstream tree;
@@ -147,8 +149,10 @@ Update behavior:
   commits needed by three-way apply.
 - `scripts/apply-and-test.mjs` — runs behavioral tests on stock upstream first
   (skipping patches upstream already fixed), applies patches with `git apply
-  --3way`, runs post-apply tests and focused upstream suites, and writes the
-  patch result manifest fragment.
+  --3way` (choosing applicable `fallbackFiles` variants when needed), runs
+  post-apply tests and focused upstream suites, and writes the patch result
+  manifest fragment. `--apply-only --expect-manifest` reapplies the prepared
+  patch plan without repeating the stock behavioral checks.
 - `scripts/build-release.mjs` — aligns package versions, reads public T3 Connect
   configuration from `.env.example`, builds web/server, resource monitor, CLI
   SEA executable, injects the release marker, invokes upstream
@@ -170,8 +174,12 @@ Update behavior:
 - `scripts/install.sh` — standalone one-time migration script.
 - `.github/workflows/validate.yml` — patch-repository script tests and an
   isolated upstream apply/test run.
-- `.github/workflows/release.yml` — stable + nightly upstream tracking, build,
-  test, smoke, update/migration validation, publication, and feed update.
+- `.github/workflows/full-validation.yml` — reusable full upstream validation:
+  prepares the patched tree once, then runs upstream quality checks, package
+  tests, 2 web shards, and 8 server shards. Also manually dispatchable.
+- `.github/workflows/release.yml` — stable + nightly upstream tracking, full
+  upstream validation gating, build, smoke, update/migration validation,
+  staged publication, public verification, and feed update.
 
 ## Build and validate locally
 
@@ -230,14 +238,17 @@ sh -n scripts/install.sh
   - Already-published upstream commit + patch state is skipped without a build.
   - A changed patch state for the same upstream version becomes `+droid.<rev>`.
   - A conflicting existing tag with different patch content fails the job.
-  - Build job runs on Ubuntu 22.04: filtered `vp install`, stock skip checks,
-    patches/tests, archive build, upstream and patched smoke tests, update safety
-    validation, and migration validation. Publication happens only after all
-    checks pass: new releases are created as drafts, uploaded assets and
-    metadata are verified, then the release is published and the channel feed is
-    advanced monotonically. A separate feed-reconciliation job repairs a
-    missing, stale, or malformed channel feed on skipped builds without
-    rebuilding.
+  - When a build is needed, a reusable full-validation workflow prepares the
+    patched tree once and gates release on upstream quality checks, package
+    tests, 2 web shards, and 8 server shards.
+  - Build runs on Ubuntu 22.04 against the prepared patch manifest: archive
+    build, upstream and patched smoke tests, update safety validation, and
+    migration validation. Only after all validation and build jobs pass does the
+    publish job upload the release as a draft, verify uploaded assets and
+    metadata, make it public, verify public metadata, and advance the channel
+    feed monotonically as its final step.
+  - A separate feed-reconciliation job repairs a missing, stale, or malformed
+    channel feed on skipped builds without rebuilding.
 
 Manual dispatches:
 
@@ -245,6 +256,8 @@ Manual dispatches:
 gh workflow run release.yml -f upstream_tag=v0.1.16
 gh workflow run release.yml -f channel=nightly
 gh workflow run release.yml -f upstream_tag=v0.1.16 -f channel=stable
+# Full validation only (no build or publish)
+gh workflow run full-validation.yml -f upstream_tag=v0.1.17-nightly.20261215.6275
 ```
 
 ## Exceptional patch maintenance

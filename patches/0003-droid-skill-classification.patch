@@ -112,7 +112,7 @@ index 656aa573..839445a2 100644
            ...(isCopilot
              ? {
 diff --git a/packages/provider-acp-registry/src/server/probe.ts b/packages/provider-acp-registry/src/server/probe.ts
-index 88a650c4..0db6d944 100644
+index 88a650c4..fe10be2f 100644
 --- a/packages/provider-acp-registry/src/server/probe.ts
 +++ b/packages/provider-acp-registry/src/server/probe.ts
 @@ -30,6 +30,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
@@ -123,15 +123,13 @@ index 88a650c4..0db6d944 100644
  import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
  import {
    findModelConfigOption,
-@@ -322,6 +323,54 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
+@@ -322,6 +323,52 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
    skills: [],
  });
  
 +const isFactoryDroidSettings = (settings: AcpRegistrySettings): boolean =>
 +  settings.source === "local"
-+    ? /^(?:factory-)?droid(?:\.exe|\.cmd)?$/i.test(
-+        settings.commandPath.split(/[\\/]/).pop() ?? "",
-+      )
++    ? /^(?:factory-)?droid(?:\.exe|\.cmd)?$/i.test(settings.commandPath.split(/[\\/]/).pop() ?? "")
 +    : settings.agentId === "factory-droid";
 +
 +const LEADING_SKILL_MENTION = new RegExp(`^\\s*${SKILL_MENTION_PATTERN.source}`, "u");
@@ -178,7 +176,7 @@ index 88a650c4..0db6d944 100644
  function acpRegistryAdvertisesModelCatalog(
    configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
    modelState?: EffectAcpSchema.SessionModelState | null,
-@@ -335,7 +384,9 @@ function acpRegistryAdvertisesModelCatalog(
+@@ -335,7 +382,9 @@ function acpRegistryAdvertisesModelCatalog(
  
  export function normalizeAcpRegistryCommands(
    commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
@@ -188,7 +186,7 @@ index 88a650c4..0db6d944 100644
    const seen = new Set<string>();
    const slashCommands: Array<ServerProviderSlashCommand> = [];
    const skills: Array<ServerProviderSkill> = [];
-@@ -658,10 +709,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
+@@ -658,10 +707,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
        yield* runtime.handleSessionUpdate((notification) => {
          const update = notification.update;
          if (update.sessionUpdate === "available_commands_update") {
@@ -207,24 +205,28 @@ index 88a650c4..0db6d944 100644
          if (update.sessionUpdate === "config_option_update") {
            const hasAdvertisedModels = acpRegistryAdvertisesModelCatalog(update.configOptions);
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index 9b8d11fe..c4c46220 100644
+index 9b8d11fe..7c821d8a 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -9303,7 +9303,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -9303,7 +9303,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                    );
                    return updated;
                  });
 -                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
-+                yield* (flavor.onAvailableCommandsUpdate as
-+                  | ((
-+                      commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
-+                      sessionId: string,
-+                    ) => Effect.Effect<void>)
-+                  | undefined)?.(advertisedCommands, sessionId) ?? Effect.void;
++                yield* (
++                  (
++                    flavor.onAvailableCommandsUpdate as
++                      | ((
++                          commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
++                          sessionId: string,
++                        ) => Effect.Effect<void>)
++                      | undefined
++                  )?.(advertisedCommands, sessionId) ?? Effect.void
++                );
                }
                if (
                  notification.update.sessionUpdate === "config_option_update" ||
-@@ -11708,11 +11713,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -11708,17 +11717,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
              hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
              ...(toolExposure === undefined ? {} : { toolExposure }),
            } satisfies T3AcpInstructionState;
@@ -241,7 +243,18 @@ index 9b8d11fe..c4c46220 100644
                ? turnInput.message.text
 -              : yield* flavor
 -                  .rewriteUserText(turnInput.message.text, turnInput)
-+              : yield* rewriteUserText(turnInput.message.text, turnInput, sessionId)
-                   .pipe(
-                     Effect.provideService(
-                       ChildProcessSpawner.ChildProcessSpawner,
+-                  .pipe(
+-                    Effect.provideService(
+-                      ChildProcessSpawner.ChildProcessSpawner,
+-                      childProcessSpawner,
+-                    ),
+-                  );
++              : yield* rewriteUserText(turnInput.message.text, turnInput, sessionId).pipe(
++                  Effect.provideService(
++                    ChildProcessSpawner.ChildProcessSpawner,
++                    childProcessSpawner,
++                  ),
++                );
+           const messageText = yield* providerMessageTextWithAttachmentPaths({
+             text: userText,
+             attachments: turnInput.message.attachments,
