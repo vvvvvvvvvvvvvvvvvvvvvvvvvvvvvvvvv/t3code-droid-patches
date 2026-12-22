@@ -451,66 +451,72 @@ describe("notification scheduler", () => {
     }),
   );
 
-  it.effect(
-    "cancels a completed alert on visit, but an actionable wait survives reading until resolved",
-    () =>
-      Effect.gen(function* () {
-        const visitEvent = {
-          type: "thread.visit-recorded",
-          threadId: THREAD_ID,
-        } as unknown as OrchestrationV2DomainEvent;
-        const completed = yield* makeHarness();
-        yield* completed.scheduler.start();
-        yield* completed.scheduler.drain;
-        yield* completed.prepare();
-        yield* completed.complete();
-        yield* completed.updateSnapshot(THREAD_ID, (snapshot) => ({
-          ...snapshot,
-          lastVisitedAtMs: 1_000,
-          latestRunCompletedAtMs: 0,
-        }));
-        yield* completed.scheduler.onDomainEvent(visitEvent);
-        yield* completed.scheduler.drain;
-        assert.isNull(yield* completed.store.get(THREAD_ID));
-        yield* TestClock.adjust("30 seconds");
-        yield* completed.scheduler.drain;
-        assert.lengthOf(completed.delivered, 0);
+  it.effect("cancels a completed alert when the result is read", () =>
+    Effect.gen(function* () {
+      const visitEvent = {
+        type: "thread.visit-recorded",
+        threadId: THREAD_ID,
+      } as unknown as OrchestrationV2DomainEvent;
+      const completed = yield* makeHarness();
+      yield* completed.scheduler.start();
+      yield* completed.scheduler.drain;
+      yield* completed.prepare();
+      yield* completed.complete();
+      yield* completed.updateSnapshot(THREAD_ID, (snapshot) => ({
+        ...snapshot,
+        lastVisitedAtMs: 1_000,
+        latestRunCompletedAtMs: 0,
+      }));
+      yield* completed.scheduler.onDomainEvent(visitEvent);
+      yield* completed.scheduler.drain;
+      assert.isNull(yield* completed.store.get(THREAD_ID));
+      yield* TestClock.adjust("30 seconds");
+      yield* completed.scheduler.drain;
+      assert.lengthOf(completed.delivered, 0);
+    }),
+  );
 
-        const waitState = makeState({
-          phase: "waiting_for_input",
-          headline: "Waiting for input",
-        });
-        const waiting = yield* makeHarness({
-          initialSnapshot: {
-            state: waitState,
-            eventKey: "wait-1",
-            latestRunCompletedAtMs: null,
-          },
-        });
-        yield* waiting.scheduler.start();
-        yield* waiting.scheduler.drain;
-        yield* waiting.prepare({ state: waitState, eventKey: "wait-1" });
-        yield* waiting.complete({ eventKey: "wait-1" });
-        yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
-          ...snapshot,
-          lastVisitedAtMs: 10_000,
-        }));
-        yield* waiting.scheduler.onDomainEvent(visitEvent);
-        yield* waiting.scheduler.drain;
-        assert.equal((yield* waiting.store.get(THREAD_ID))?.eventKey, "wait-1");
+  it.effect("keeps an actionable wait through reading and cancels it when resolved", () =>
+    Effect.gen(function* () {
+      const visitEvent = {
+        type: "thread.visit-recorded",
+        threadId: THREAD_ID,
+      } as unknown as OrchestrationV2DomainEvent;
+      const waitState = makeState({
+        phase: "waiting_for_input",
+        headline: "Waiting for input",
+      });
+      const waiting = yield* makeHarness({
+        initialSnapshot: {
+          state: waitState,
+          eventKey: "wait-1",
+          latestRunCompletedAtMs: null,
+        },
+      });
+      yield* waiting.scheduler.start();
+      yield* waiting.scheduler.drain;
+      yield* waiting.prepare({ state: waitState, eventKey: "wait-1" });
+      yield* waiting.complete({ eventKey: "wait-1" });
+      yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
+        ...snapshot,
+        lastVisitedAtMs: 10_000,
+      }));
+      yield* waiting.scheduler.onDomainEvent(visitEvent);
+      yield* waiting.scheduler.drain;
+      assert.equal((yield* waiting.store.get(THREAD_ID))?.eventKey, "wait-1");
 
-        yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
-          ...snapshot,
-          state: makeState({ phase: "running", headline: "Agent is working" }),
-          eventKey: null,
-        }));
-        yield* waiting.scheduler.onDomainEvent(visitEvent);
-        yield* waiting.scheduler.drain;
-        assert.isNull(yield* waiting.store.get(THREAD_ID));
-        yield* TestClock.adjust("30 seconds");
-        yield* waiting.scheduler.drain;
-        assert.lengthOf(waiting.delivered, 0);
-      }),
+      yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
+        ...snapshot,
+        state: makeState({ phase: "running", headline: "Agent is working" }),
+        eventKey: null,
+      }));
+      yield* waiting.scheduler.onDomainEvent(visitEvent);
+      yield* waiting.scheduler.drain;
+      assert.isNull(yield* waiting.store.get(THREAD_ID));
+      yield* TestClock.adjust("30 seconds");
+      yield* waiting.scheduler.drain;
+      assert.lengthOf(waiting.delivered, 0);
+    }),
   );
 
   it.effect("revalidates immediately before delivery and drops superseded events", () =>
