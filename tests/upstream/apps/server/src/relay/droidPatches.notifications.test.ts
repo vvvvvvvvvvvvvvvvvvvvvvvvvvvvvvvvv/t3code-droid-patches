@@ -291,7 +291,7 @@ describe("AgentAwarenessRelay scheduled notifications", () => {
         const { relay, requests, store } = yield* makeTestRelay();
         yield* relay.start();
         yield* relay.publishThread(THREAD_ID);
-        yield* relay.drain();
+        yield* relay.drain;
         assert.equal(requests.length, 1);
         assert.isTrue(requests[0]?.url.endsWith(`/threads/${THREAD_ID}/agent-activity`) ?? false);
         assert.equal(requests[0]?.body.alertMode, "suppress");
@@ -299,10 +299,10 @@ describe("AgentAwarenessRelay scheduled notifications", () => {
         assert.equal((yield* store.get(THREAD_ID))?.published, true);
 
         yield* TestClock.adjust("14 seconds");
-        yield* relay.drain();
+        yield* relay.drain;
         assert.equal(requests.length, 1);
         yield* TestClock.adjust("1 second");
-        yield* relay.drain();
+        yield* relay.drain;
         assert.equal(requests.length, 2);
         assert.isTrue(
           requests[1]?.url.endsWith(`/threads/${THREAD_ID}/agent-activity/alert`) ?? false,
@@ -319,12 +319,12 @@ describe("AgentAwarenessRelay scheduled notifications", () => {
       const { relay, requests, store } = yield* makeTestRelay({ legacyRelay: true });
       yield* relay.start();
       yield* relay.publishThread(THREAD_ID);
-      yield* relay.drain();
+      yield* relay.drain;
       assert.equal(requests.length, 1);
       assert.equal(requests[0]?.body.alertMode, "suppress");
       assert.isNull(yield* store.get(THREAD_ID));
       yield* TestClock.adjust("30 seconds");
-      yield* relay.drain();
+      yield* relay.drain;
       assert.equal(requests.length, 1);
     }),
   );
@@ -345,7 +345,7 @@ describe("AgentAwarenessRelay scheduled notifications", () => {
         });
         yield* relay.start();
         yield* relay.publishThread(CHILD_THREAD_ID);
-        yield* relay.drain();
+        yield* relay.drain;
         assert.equal(requests.length, 1);
         assert.isTrue(requests[0]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
         assert.equal(requests[0]?.body.state?.phase, "waiting_for_approval");
@@ -354,7 +354,7 @@ describe("AgentAwarenessRelay scheduled notifications", () => {
         assert.isNull(yield* store.get(CHILD_THREAD_ID));
 
         yield* TestClock.adjust("15 seconds");
-        yield* relay.drain();
+        yield* relay.drain;
         assert.equal(requests.length, 2);
         assert.isTrue(
           requests[1]?.url.includes(`/threads/${THREAD_ID}/agent-activity/alert`) ?? false,

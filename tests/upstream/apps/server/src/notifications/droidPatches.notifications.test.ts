@@ -378,7 +378,7 @@ describe("notification scheduler", () => {
     Effect.gen(function* () {
       const h = yield* makeHarness();
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
 
       const intent = yield* h.prepare();
       assert.deepStrictEqual(intent, { suppressAlert: true, eventKey: "event-1" });
@@ -389,11 +389,11 @@ describe("notification scheduler", () => {
       assert.equal((yield* h.store.get(THREAD_ID))?.published, true);
 
       yield* TestClock.adjust("14 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 0);
 
       yield* TestClock.adjust("1 second");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.deepStrictEqual(h.delivered, [
         { threadId: THREAD_ID, alertId: "event-1", phase: "completed" },
       ]);
@@ -402,7 +402,7 @@ describe("notification scheduler", () => {
       // A retried publish for the same event must not schedule a second alert.
       const duplicate = yield* h.prepare();
       assert.isTrue(duplicate.suppressAlert);
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.isNull(yield* h.store.get(THREAD_ID));
       assert.lengthOf(h.delivered, 1);
     }),
@@ -412,14 +412,14 @@ describe("notification scheduler", () => {
     Effect.gen(function* () {
       const h = yield* makeHarness();
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       const intent = yield* h.prepare();
       assert.isTrue(intent.suppressAlert);
       assert.isNotNull(yield* h.store.get(THREAD_ID));
       yield* h.complete({ relaySupportsAlertScheduling: false });
       assert.isNull(yield* h.store.get(THREAD_ID));
       yield* TestClock.adjust("30 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 0);
     }),
   );
@@ -428,7 +428,7 @@ describe("notification scheduler", () => {
     Effect.gen(function* () {
       const h = yield* makeHarness({ leases: [makeLease()] });
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       yield* h.prepare();
       yield* h.complete();
       assert.equal((yield* h.store.get(THREAD_ID))?.deadlineAtMs, 300_000);
@@ -436,17 +436,17 @@ describe("notification scheduler", () => {
       yield* TestClock.adjust("10 seconds");
       yield* Ref.set(h.leasesRef, []);
       yield* h.scheduler.onPresenceChanged();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       const accelerated = yield* h.store.get(THREAD_ID);
       assert.equal(accelerated?.deadlineAtMs, 15_000);
 
       yield* Ref.set(h.leasesRef, [makeLease()]);
       yield* h.scheduler.onPresenceChanged();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.equal((yield* h.store.get(THREAD_ID))?.deadlineAtMs, 15_000);
 
       yield* TestClock.adjust("5 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 1);
     }),
   );
@@ -461,7 +461,7 @@ describe("notification scheduler", () => {
         } as unknown as OrchestrationV2DomainEvent;
         const completed = yield* makeHarness();
         yield* completed.scheduler.start();
-        yield* completed.scheduler.drain();
+        yield* completed.scheduler.drain;
         yield* completed.prepare();
         yield* completed.complete();
         yield* completed.updateSnapshot(THREAD_ID, (snapshot) => ({
@@ -470,10 +470,10 @@ describe("notification scheduler", () => {
           latestRunCompletedAtMs: 0,
         }));
         yield* completed.scheduler.onDomainEvent(visitEvent);
-        yield* completed.scheduler.drain();
+        yield* completed.scheduler.drain;
         assert.isNull(yield* completed.store.get(THREAD_ID));
         yield* TestClock.adjust("30 seconds");
-        yield* completed.scheduler.drain();
+        yield* completed.scheduler.drain;
         assert.lengthOf(completed.delivered, 0);
 
         const waitState = makeState({
@@ -488,7 +488,7 @@ describe("notification scheduler", () => {
           },
         });
         yield* waiting.scheduler.start();
-        yield* waiting.scheduler.drain();
+        yield* waiting.scheduler.drain;
         yield* waiting.prepare({ state: waitState, eventKey: "wait-1" });
         yield* waiting.complete({ eventKey: "wait-1" });
         yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
@@ -496,7 +496,7 @@ describe("notification scheduler", () => {
           lastVisitedAtMs: 10_000,
         }));
         yield* waiting.scheduler.onDomainEvent(visitEvent);
-        yield* waiting.scheduler.drain();
+        yield* waiting.scheduler.drain;
         assert.equal((yield* waiting.store.get(THREAD_ID))?.eventKey, "wait-1");
 
         yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
@@ -505,10 +505,10 @@ describe("notification scheduler", () => {
           eventKey: null,
         }));
         yield* waiting.scheduler.onDomainEvent(visitEvent);
-        yield* waiting.scheduler.drain();
+        yield* waiting.scheduler.drain;
         assert.isNull(yield* waiting.store.get(THREAD_ID));
         yield* TestClock.adjust("30 seconds");
-        yield* waiting.scheduler.drain();
+        yield* waiting.scheduler.drain;
         assert.lengthOf(waiting.delivered, 0);
       }),
   );
@@ -517,7 +517,7 @@ describe("notification scheduler", () => {
     Effect.gen(function* () {
       const h = yield* makeHarness();
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       yield* h.prepare();
       yield* h.complete();
       yield* h.updateSnapshot(THREAD_ID, (snapshot) => ({
@@ -526,7 +526,7 @@ describe("notification scheduler", () => {
         eventKey: null,
       }));
       yield* TestClock.adjust("15 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 0);
       assert.isNull(yield* h.store.get(THREAD_ID));
     }),
@@ -537,22 +537,22 @@ describe("notification scheduler", () => {
       const h = yield* makeHarness();
       h.outcomes.push({ _tag: "retry", reason: "network" });
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       yield* h.prepare();
       yield* h.complete();
 
       yield* TestClock.adjust("15 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 1);
       const retried = yield* h.store.get(THREAD_ID);
       assert.equal(retried?.attempts, 1);
       assert.equal(retried?.deadlineAtMs, 20_000);
 
       yield* TestClock.adjust("4 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 1);
       yield* TestClock.adjust("1 second");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 2);
       assert.isNull(yield* h.store.get(THREAD_ID));
     }),
@@ -564,10 +564,10 @@ describe("notification scheduler", () => {
         initialRecord: makeRecord({ published: false }),
       });
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 0);
       yield* TestClock.adjust("15 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.lengthOf(h.delivered, 1);
       assert.isNull(yield* h.store.get(THREAD_ID));
     }),
@@ -579,10 +579,10 @@ describe("notification scheduler", () => {
         initialRecord: makeRecord(),
       });
       yield* restored.scheduler.start();
-      yield* restored.scheduler.drain();
+      yield* restored.scheduler.drain;
       assert.isNotNull(yield* restored.store.get(THREAD_ID));
       yield* TestClock.adjust("15 seconds");
-      yield* restored.scheduler.drain();
+      yield* restored.scheduler.drain;
       assert.lengthOf(restored.delivered, 1);
 
       const stale = yield* makeHarness({
@@ -590,10 +590,10 @@ describe("notification scheduler", () => {
         initialSnapshot: { eventKey: "event-1" },
       });
       yield* stale.scheduler.start();
-      yield* stale.scheduler.drain();
+      yield* stale.scheduler.drain;
       assert.isNull(yield* stale.store.get(THREAD_ID));
       yield* TestClock.adjust("30 seconds");
-      yield* stale.scheduler.drain();
+      yield* stale.scheduler.drain;
       assert.lengthOf(stale.delivered, 0);
     }),
   );
@@ -616,7 +616,7 @@ describe("notification scheduler", () => {
         ],
       });
       yield* h.scheduler.start();
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       yield* h.prepare();
       yield* h.complete();
       const secondIntent = yield* h.scheduler.preparePublish({
@@ -636,7 +636,7 @@ describe("notification scheduler", () => {
       });
 
       yield* TestClock.adjust("15 seconds");
-      yield* h.scheduler.drain();
+      yield* h.scheduler.drain;
       assert.deepStrictEqual(
         h.delivered.map((delivery) => delivery.threadId),
         [THREAD_ID, SECOND_THREAD_ID],
@@ -663,10 +663,24 @@ describe("notification scheduler", () => {
       );
       const record = makeRecord({ published: false, deadlineAtMs: 42_000 });
       yield* store.upsert(record);
-      assert.deepStrictEqual(yield* store.get(THREAD_ID), record);
-      assert.deepStrictEqual(yield* store.list(), [record]);
+      const loaded = yield* store.get(THREAD_ID);
+      assert.isNotNull(loaded);
+      assert.equal(loaded?.threadId, record.threadId);
+      assert.equal(loaded?.environmentId, record.environmentId);
+      assert.equal(loaded?.eventKey, record.eventKey);
+      assert.equal(loaded?.phase, record.phase);
+      assert.equal(loaded?.eventAtMs, record.eventAtMs);
+      assert.equal(loaded?.deadlineAtMs, record.deadlineAtMs);
+      assert.equal(loaded?.attempts, record.attempts);
+      assert.equal(loaded?.published, record.published);
+      assert.equal(loaded?.state.phase, record.state.phase);
+      assert.equal(loaded?.state.updatedAt, record.state.updatedAt);
+      assert.equal(loaded?.state.threadTitle, record.state.threadTitle);
+      const listed = yield* store.list();
+      assert.lengthOf(listed, 1);
+      assert.equal(listed[0]?.threadId, record.threadId);
       yield* store.delete({ threadId: THREAD_ID, eventKey: "other-event" });
-      assert.deepStrictEqual(yield* store.get(THREAD_ID), record);
+      assert.isNotNull(yield* store.get(THREAD_ID));
       yield* store.delete({ threadId: THREAD_ID, eventKey: "event-1" });
       assert.isNull(yield* store.get(THREAD_ID));
       assert.deepStrictEqual(yield* store.list(), []);

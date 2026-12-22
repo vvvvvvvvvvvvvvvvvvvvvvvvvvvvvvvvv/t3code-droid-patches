@@ -503,10 +503,10 @@ index 00000000..6accef7c
 +}
 diff --git a/apps/server/src/notifications/NotificationScheduler.ts b/apps/server/src/notifications/NotificationScheduler.ts
 new file mode 100644
-index 00000000..969b907c
+index 00000000..3abdd792
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationScheduler.ts
-@@ -0,0 +1,1024 @@
+@@ -0,0 +1,1027 @@
 +import type {
 +  BackgroundPolicySnapshot,
 +  OrchestrationV2DomainEvent,
@@ -862,10 +862,11 @@ index 00000000..969b907c
 +      yield* signalWake;
 +    });
 +
-+  const readPresenceSnapshot = () =>
-+    deps.presence === undefined
++  const readPresenceSnapshot = () => {
++    const presence = deps.presence;
++    return presence === undefined
 +      ? Effect.succeed(null)
-+      : Effect.exit(deps.presence.snapshot).pipe(
++      : Effect.exit(presence.snapshot).pipe(
 +          Effect.flatMap((exit) =>
 +            Exit.isSuccess(exit)
 +              ? Effect.succeed(exit.value)
@@ -876,6 +877,7 @@ index 00000000..969b907c
 +                }).pipe(Effect.as(null)),
 +          ),
 +        );
++  };
 +
 +  const readCurrentSnapshot = (threadId: ThreadId) => Effect.exit(deps.readThreadState(threadId));
 +
@@ -1114,6 +1116,7 @@ index 00000000..969b907c
 +          snapshot: snapshotExit.value,
 +        });
 +        if (disposition._tag !== "current") {
++          yield* markHandled(record);
 +          yield* deletePersistedRecord(record);
 +          yield* Effect.logInfo("notification cancelled", {
 +            scope: "notification-scheduler",
