@@ -93,6 +93,24 @@
       "fallbackFiles": [
         "patches/0006-droid-update-safety.legacy.patch"
       ]
+    },
+    {
+      "id": "0007-presence-aware-notifications",
+      "file": "patches/0007-presence-aware-notifications.patch",
+      "baseTag": "v0.1.16",
+      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "issues": [
+        "notifications"
+      ],
+      "summary": "Delay and deduplicate mobile notifications using server-observed web/desktop presence and policy, keep Live Activities immediate, cancel acknowledged or superseded alerts, suppress parent-managed subagent noise, and deliver forced alerts through relay scheduling capability with persistent restart-safe schedules.",
+      "tests": [
+        "apps/server/src/notifications/droidPatches.notifications.test.ts",
+        "apps/server/src/relay/droidPatches.notifications.test.ts",
+        "apps/web/src/lib/droidPatches.notifications.test.ts",
+        "infra/relay/src/agentActivity/droidPatches.notifications.test.ts",
+        "infra/relay/src/agentActivity/droidPatches.apnsNotifications.test.ts",
+        "infra/relay/src/agentActivity/droidPatches.fcmNotifications.test.ts"
+      ]
     }
   ]
 }

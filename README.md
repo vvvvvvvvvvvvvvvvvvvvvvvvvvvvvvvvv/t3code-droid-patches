@@ -23,9 +23,13 @@ result to this repository's releases.
 | `0004-droid-inline-html-artifacts` | `#38551` | Projects Droid `html_render` calls inline, including `{text: <json>}` result envelopes, `_meta.factory` MCP identity, and unnamed calls tied to thread-published pages. |
 | `0005-droid-usage-telemetry` | `#48268`, `#32083` | Reads Droid local session history (`$FACTORY_HOME/sessions`, default `~/.factory`) for tokens, per-model usage, reasoning tokens, and Factory credits (`reportedCredits`), with context usage verified from ACP `usage_update`. |
 | `0006-droid-update-safety` | distribution | Keeps patched servers on this patch mirror, discovers releases through the mirror's channel feed, verifies the packaged marker and release manifest, replaces cached stock runtimes, orders same-upstream-version `+droid.<n>` revisions, and refuses a stock T3 release URL. |
+| `0007-presence-aware-notifications` | notifications | Centralizes server-side notification delay policy from common web/desktop presence signals, preserves immediate Live Activities, cancels acknowledged/resolved/superseded alerts, deduplicates and batches due alerts, suppresses parent-managed subagent noise unless human action is needed, persists schedules across restarts, and forces delivery only through relays that advertise alert-scheduling support (falling back safely on older relays). |
 
 All behavior changes are server-side or in the bundled web client; stock Droid
-and official T3 clients keep speaking the same protocols. The optional Factory
+and official T3 clients keep speaking the same protocols. Patch `0007` adds an
+additive relay capability/alert endpoint; until the relay deployment advertises
+`capabilities.alertScheduling`, patched servers keep the existing immediate
+notification behavior. The optional Factory
 quota HTTP bridge for **Usage → Limits** is maintained separately at
 [`t3-droid-quota`](https://github.com/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/t3-droid-quota).
 It is independent and optional; the migration script preserves an existing
