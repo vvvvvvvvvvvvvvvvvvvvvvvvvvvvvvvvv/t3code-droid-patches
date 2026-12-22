@@ -22,14 +22,10 @@ describe("background activity thread presence", () => {
         method: ORCHESTRATION_V2_WS_METHODS.subscribeThread,
         input: { threadId },
       });
-      expect(retainedBackgroundScopes(environmentId)).toEqual([
-        { type: "thread", threadId },
-      ]);
+      expect(retainedBackgroundScopes(environmentId)).toEqual([{ type: "thread", threadId }]);
 
       yield* first();
-      expect(retainedBackgroundScopes(environmentId)).toEqual([
-        { type: "thread", threadId },
-      ]);
+      expect(retainedBackgroundScopes(environmentId)).toEqual([{ type: "thread", threadId }]);
       yield* second();
       expect(retainedBackgroundScopes(environmentId)).toEqual([]);
 

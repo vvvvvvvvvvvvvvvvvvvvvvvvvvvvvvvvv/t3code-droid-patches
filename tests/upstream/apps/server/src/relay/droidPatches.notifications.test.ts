@@ -38,9 +38,7 @@ const PROJECT_ID = ProjectId.make("relay-project");
 const ENVIRONMENT_ID = EnvironmentId.make("relay-environment");
 const NOW = "1970-01-01T00:00:00.000Z";
 
-function shell(
-  overrides: Partial<OrchestrationV2ThreadShell> = {},
-): OrchestrationV2ThreadShell {
+function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
   return {
     id: THREAD_ID,
     projectId: PROJECT_ID,
@@ -277,10 +275,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
       topologyRevision: Effect.succeed(0),
       getById: () => Ref.get(currentProject).pipe(Effect.asSome),
     }),
-    Effect.provideService(
-      NotificationScheduleStore.NotificationScheduleStore,
-      store,
-    ),
+    Effect.provideService(NotificationScheduleStore.NotificationScheduleStore, store),
     Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
@@ -289,30 +284,34 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay scheduled notifications", () => {
-  it.effect("suppresses the immediate alert and delivers one forced alert after the policy delay", () =>
-    Effect.gen(function* () {
-      const { relay, requests, store } = yield* makeTestRelay();
-      yield* relay.start();
-      yield* relay.publishThread(THREAD_ID);
-      yield* relay.drain();
-      assert.equal(requests.length, 1);
-      assert.isTrue(requests[0]?.url.endsWith(`/threads/${THREAD_ID}/agent-activity`) ?? false);
-      assert.equal(requests[0]?.body.alertMode, "suppress");
-      assert.equal(requests[0]?.body.state?.phase, "waiting_for_approval");
-      assert.equal((yield* store.get(THREAD_ID))?.published, true);
+  it.effect(
+    "suppresses the immediate alert and delivers one forced alert after the policy delay",
+    () =>
+      Effect.gen(function* () {
+        const { relay, requests, store } = yield* makeTestRelay();
+        yield* relay.start();
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.drain();
+        assert.equal(requests.length, 1);
+        assert.isTrue(requests[0]?.url.endsWith(`/threads/${THREAD_ID}/agent-activity`) ?? false);
+        assert.equal(requests[0]?.body.alertMode, "suppress");
+        assert.equal(requests[0]?.body.state?.phase, "waiting_for_approval");
+        assert.equal((yield* store.get(THREAD_ID))?.published, true);
 
-      yield* TestClock.adjust("14 seconds");
-      yield* relay.drain();
-      assert.equal(requests.length, 1);
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain();
-      assert.equal(requests.length, 2);
-      assert.isTrue(requests[1]?.url.endsWith(`/threads/${THREAD_ID}/agent-activity/alert`) ?? false);
-      assert.equal(requests[1]?.body.state?.phase, "waiting_for_approval");
-      assert.isString(requests[1]?.body.alertId);
-      assert.isString(requests[1]?.body.proof);
-      assert.isNull(yield* store.get(THREAD_ID));
-    }),
+        yield* TestClock.adjust("14 seconds");
+        yield* relay.drain();
+        assert.equal(requests.length, 1);
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain();
+        assert.equal(requests.length, 2);
+        assert.isTrue(
+          requests[1]?.url.endsWith(`/threads/${THREAD_ID}/agent-activity/alert`) ?? false,
+        );
+        assert.equal(requests[1]?.body.state?.phase, "waiting_for_approval");
+        assert.isString(requests[1]?.body.alertId);
+        assert.isString(requests[1]?.body.proof);
+        assert.isNull(yield* store.get(THREAD_ID));
+      }),
   );
 
   it.effect("falls back without scheduling when the relay omits scheduling capability", () =>
@@ -330,33 +329,36 @@ describe("AgentAwarenessRelay scheduled notifications", () => {
     }),
   );
 
-  it.effect("suppresses direct subagent alerts while scheduling genuine parent wait notifications", () =>
-    Effect.gen(function* () {
-      const parent = shell({
-        status: "completed",
-        pendingBackgroundTasks: [
-          { taskId: "child", kind: "subagent", childThreadId: CHILD_THREAD_ID },
-        ],
-      });
-      const child = waitingChild();
-      const { relay, requests, store } = yield* makeTestRelay({
-        readShell: (threadId) =>
-          Effect.succeed(threadId === CHILD_THREAD_ID ? child : parent),
-      });
-      yield* relay.start();
-      yield* relay.publishThread(CHILD_THREAD_ID);
-      yield* relay.drain();
-      assert.equal(requests.length, 1);
-      assert.isTrue(requests[0]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
-      assert.equal(requests[0]?.body.state?.phase, "waiting_for_approval");
-      assert.equal(requests[0]?.body.alertMode, "suppress");
-      assert.isNotNull(yield* store.get(THREAD_ID));
-      assert.isNull(yield* store.get(CHILD_THREAD_ID));
+  it.effect(
+    "suppresses direct subagent alerts while scheduling genuine parent wait notifications",
+    () =>
+      Effect.gen(function* () {
+        const parent = shell({
+          status: "completed",
+          pendingBackgroundTasks: [
+            { taskId: "child", kind: "subagent", childThreadId: CHILD_THREAD_ID },
+          ],
+        });
+        const child = waitingChild();
+        const { relay, requests, store } = yield* makeTestRelay({
+          readShell: (threadId) => Effect.succeed(threadId === CHILD_THREAD_ID ? child : parent),
+        });
+        yield* relay.start();
+        yield* relay.publishThread(CHILD_THREAD_ID);
+        yield* relay.drain();
+        assert.equal(requests.length, 1);
+        assert.isTrue(requests[0]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
+        assert.equal(requests[0]?.body.state?.phase, "waiting_for_approval");
+        assert.equal(requests[0]?.body.alertMode, "suppress");
+        assert.isNotNull(yield* store.get(THREAD_ID));
+        assert.isNull(yield* store.get(CHILD_THREAD_ID));
 
-      yield* TestClock.adjust("15 seconds");
-      yield* relay.drain();
-      assert.equal(requests.length, 2);
-      assert.isTrue(requests[1]?.url.includes(`/threads/${THREAD_ID}/agent-activity/alert`) ?? false);
-    }),
+        yield* TestClock.adjust("15 seconds");
+        yield* relay.drain();
+        assert.equal(requests.length, 2);
+        assert.isTrue(
+          requests[1]?.url.includes(`/threads/${THREAD_ID}/agent-activity/alert`) ?? false,
+        );
+      }),
   );
 });

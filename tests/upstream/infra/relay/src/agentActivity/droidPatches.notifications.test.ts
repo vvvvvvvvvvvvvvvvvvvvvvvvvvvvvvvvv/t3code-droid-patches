@@ -2,10 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  EnvironmentId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type {
   RelayAgentActivityAlertProofPayload,
   RelayAgentActivityPublishProofPayload,
@@ -51,7 +48,10 @@ const deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord = {
   liveActivitiesEnabled: true,
 };
 
-function target(deviceId: string, overrides: Partial<LiveActivities.TargetRow> = {}): LiveActivities.TargetRow {
+function target(
+  deviceId: string,
+  overrides: Partial<LiveActivities.TargetRow> = {},
+): LiveActivities.TargetRow {
   return {
     user_id: deliveryUser.userId,
     device_id: deviceId,
@@ -102,7 +102,11 @@ function makeLiveActivities(
 }
 
 function makeRows(
-  current: (input: { userId: string; environmentId: string; threadId: string }) => RelayAgentActivityState | null,
+  current: (input: {
+    userId: string;
+    environmentId: string;
+    threadId: string;
+  }) => RelayAgentActivityState | null,
 ): AgentActivityRows.AgentActivityRows["Service"] {
   return {
     upsert: () => Effect.void,
@@ -146,7 +150,9 @@ function layerPublisher(input: {
   readonly android: LiveActivities.TargetRow;
   readonly ios: LiveActivities.TargetRow;
   readonly fcmCalls: Array<Parameters<FcmDeliveries.FcmDeliveries["Service"]["enqueue"]>[0]>;
-  readonly apnsCalls: Array<Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]>;
+  readonly apnsCalls: Array<
+    Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]
+  >;
   readonly rows?: AgentActivityRows.AgentActivityRows["Service"];
 }) {
   return AgentActivityPublisher.layer.pipe(
@@ -173,44 +179,45 @@ function layerPublisher(input: {
 }
 
 describe("relay notification scheduling protocol", () => {
-  it.effect("suppresses alerts during publish while still updating Live Activities and Android cards", () => {
-    const android = target("android", { platform: "android", ios_major_version: null });
-    const ios = target("ios", { activity_push_token: "activity-token" });
-    const fcmCalls: Array<Parameters<FcmDeliveries.FcmDeliveries["Service"]["enqueue"]>[0]> = [];
-    const apnsCalls: Array<Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]> = [];
-    return Effect.gen(function* () {
-      const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
-      const response = yield* publisher.publish({
-        environmentId,
-        environmentPublicKey: "key",
-        threadId,
-        state,
-        alertMode: "suppress",
-      });
-      expect(response.capabilities).toEqual({ alertScheduling: true });
-      expect(fcmCalls).toMatchObject([
-        { target: android, state, alertMode: "suppress" },
-      ]);
-      expect(apnsCalls).toMatchObject([
-        {
-          target: ios,
+  it.effect(
+    "suppresses alerts during publish while still updating Live Activities and Android cards",
+    () => {
+      const android = target("android", { platform: "android", ios_major_version: null });
+      const ios = target("ios", { activity_push_token: "activity-token" });
+      const fcmCalls: Array<Parameters<FcmDeliveries.FcmDeliveries["Service"]["enqueue"]>[0]> = [];
+      const apnsCalls: Array<
+        Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]
+      > = [];
+      return Effect.gen(function* () {
+        const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
+        const response = yield* publisher.publish({
+          environmentId,
+          environmentPublicKey: "key",
+          threadId,
           state,
           alertMode: "suppress",
-        },
-      ]);
-      expect(apnsCalls[0]?.aggregate?.activities[0]?.phase).toBe("completed");
-    }).pipe(
-      Effect.provide(
-        layerPublisher({ android, ios, fcmCalls, apnsCalls }),
-      ),
-    );
-  });
+        });
+        expect(response.capabilities).toEqual({ alertScheduling: true });
+        expect(fcmCalls).toMatchObject([{ target: android, state, alertMode: "suppress" }]);
+        expect(apnsCalls).toMatchObject([
+          {
+            target: ios,
+            state,
+            alertMode: "suppress",
+          },
+        ]);
+        expect(apnsCalls[0]?.aggregate?.activities[0]?.phase).toBe("completed");
+      }).pipe(Effect.provide(layerPublisher({ android, ios, fcmCalls, apnsCalls })));
+    },
+  );
 
   it.effect("publishes a forced alert only while the relay row identity is current", () => {
     const android = target("android", { platform: "android", ios_major_version: null });
     const ios = target("ios", { activity_push_token: "activity-token" });
     const fcmCalls: Array<Parameters<FcmDeliveries.FcmDeliveries["Service"]["enqueue"]>[0]> = [];
-    const apnsCalls: Array<Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]> = [];
+    const apnsCalls: Array<
+      Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]
+    > = [];
     return Effect.gen(function* () {
       const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
       const response = yield* publisher.publishAlert({
@@ -233,18 +240,16 @@ describe("relay notification scheduling protocol", () => {
         },
       ]);
       expect(apnsCalls[0]?.aggregate?.activities[0]?.phase).toBe("completed");
-    }).pipe(
-      Effect.provide(
-        layerPublisher({ android, ios, fcmCalls, apnsCalls }),
-      ),
-    );
+    }).pipe(Effect.provide(layerPublisher({ android, ios, fcmCalls, apnsCalls })));
   });
 
   it.effect("drops a forced alert when the stored activity row was superseded", () => {
     const android = target("android", { platform: "android", ios_major_version: null });
     const ios = target("ios", { activity_push_token: "activity-token" });
     const fcmCalls: Array<Parameters<FcmDeliveries.FcmDeliveries["Service"]["enqueue"]>[0]> = [];
-    const apnsCalls: Array<Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]> = [];
+    const apnsCalls: Array<
+      Parameters<ApnsDeliveries.ApnsDeliveries["Service"]["sendForTarget"]>[0]
+    > = [];
     const rows = makeRows(() => ({
       ...state,
       phase: "running",
@@ -262,11 +267,7 @@ describe("relay notification scheduling protocol", () => {
       expect(response.deliveries).toEqual([]);
       expect(fcmCalls).toEqual([]);
       expect(apnsCalls).toEqual([]);
-    }).pipe(
-      Effect.provide(
-        layerPublisher({ android, ios, fcmCalls, apnsCalls, rows }),
-      ),
-    );
+    }).pipe(Effect.provide(layerPublisher({ android, ios, fcmCalls, apnsCalls, rows })));
   });
 });
 

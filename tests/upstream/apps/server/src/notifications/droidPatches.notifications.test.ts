@@ -29,9 +29,7 @@ const SECOND_THREAD_ID = ThreadId.make("thread-2");
 const ENVIRONMENT_ID = EnvironmentId.make("env");
 const NOW = "1970-01-01T00:00:00.000Z";
 
-function makeState(
-  overrides: Partial<RelayAgentActivityState> = {},
-): RelayAgentActivityState {
+function makeState(overrides: Partial<RelayAgentActivityState> = {}): RelayAgentActivityState {
   return {
     environmentId: ENVIRONMENT_ID,
     threadId: THREAD_ID,
@@ -46,9 +44,7 @@ function makeState(
   };
 }
 
-function makeLease(
-  overrides: Partial<ClientActivityLease> = {},
-): ClientActivityLease {
+function makeLease(overrides: Partial<ClientActivityLease> = {}): ClientActivityLease {
   return {
     sessionId: AuthSessionId.make("session-1"),
     rpcClientId: RpcClientId.make(1),
@@ -139,17 +135,14 @@ function makeHarness(
     const store = NotificationScheduleStore.makeMemoryStore(
       options.initialRecord === undefined ? [] : [options.initialRecord],
     );
-    const initial = new Map<
-      ThreadId,
-      NotificationScheduler.NotificationThreadSnapshot | null
-    >([[THREAD_ID, makeThreadSnapshot(options.initialSnapshot)]]);
+    const initial = new Map<ThreadId, NotificationScheduler.NotificationThreadSnapshot | null>([
+      [THREAD_ID, makeThreadSnapshot(options.initialSnapshot)],
+    ]);
     for (const [threadId, snapshot] of options.initialSnapshots ?? []) {
       initial.set(threadId, snapshot);
     }
     const snapshotsRef = yield* Ref.make(initial);
-    const leasesRef = yield* Ref.make<ReadonlyArray<ClientActivityLease>>(
-      options.leases ?? [],
-    );
+    const leasesRef = yield* Ref.make<ReadonlyArray<ClientActivityLease>>(options.leases ?? []);
     const presenceChanges = yield* Queue.unbounded<void>();
     const delivered: Array<{
       readonly threadId: ThreadId;
@@ -163,21 +156,15 @@ function makeHarness(
     const scheduler = yield* NotificationScheduler.make({
       store,
       readThreadState: (threadId) =>
-        Ref.get(snapshotsRef).pipe(
-          Effect.map((snapshots) => snapshots.get(threadId) ?? null),
-        ),
+        Ref.get(snapshotsRef).pipe(Effect.map((snapshots) => snapshots.get(threadId) ?? null)),
       presence: {
-        snapshot: Ref.get(leasesRef).pipe(
-          Effect.map((leases) => makeBackgroundSnapshot(leases)),
-        ),
+        snapshot: Ref.get(leasesRef).pipe(Effect.map((leases) => makeBackgroundSnapshot(leases))),
         changes: Stream.fromQueue(presenceChanges),
       },
       domainEvents: Stream.empty,
       ensureSuppressedPublished: () =>
         Effect.suspend(() =>
-          Effect.succeed(
-            ensureOutcomes.shift() ?? ({ _tag: "supported" } as const),
-          ),
+          Effect.succeed(ensureOutcomes.shift() ?? ({ _tag: "supported" } as const)),
         ),
       deliverAlert: (input) =>
         Effect.suspend(() => {
@@ -186,9 +173,7 @@ function makeHarness(
             alertId: input.alertId,
             phase: input.record.phase,
           });
-          return Effect.succeed(
-            outcomes.shift() ?? ({ _tag: "delivered" } as const),
-          );
+          return Effect.succeed(outcomes.shift() ?? ({ _tag: "delivered" } as const));
         }),
     });
     const updateSnapshot = (
@@ -202,15 +187,17 @@ function makeHarness(
         if (current === null || current === undefined) return snapshots;
         return new Map(snapshots).set(threadId, update(current));
       });
-    const prepare = (input: {
-      readonly phase?: NotificationPolicy.NotificationSchedulePhase;
-      readonly eventKey?: string;
-      readonly threadId?: ThreadId;
-      readonly state?: RelayAgentActivityState;
-      readonly eventAtMs?: number | null;
-      readonly relaySupportsAlertScheduling?: boolean | undefined;
-      readonly environmentId?: string;
-    } = {}) =>
+    const prepare = (
+      input: {
+        readonly phase?: NotificationPolicy.NotificationSchedulePhase;
+        readonly eventKey?: string;
+        readonly threadId?: ThreadId;
+        readonly state?: RelayAgentActivityState;
+        readonly eventAtMs?: number | null;
+        readonly relaySupportsAlertScheduling?: boolean | undefined;
+        readonly environmentId?: string;
+      } = {},
+    ) =>
       scheduler.preparePublish({
         environmentId: input.environmentId ?? ENVIRONMENT_ID,
         threadId: input.threadId ?? THREAD_ID,
@@ -224,12 +211,14 @@ function makeHarness(
         eventAtMs: input.eventAtMs === undefined ? 0 : input.eventAtMs,
         relaySupportsAlertScheduling: input.relaySupportsAlertScheduling,
       });
-    const complete = (input: {
-      readonly threadId?: ThreadId;
-      readonly eventKey?: string;
-      readonly suppressAlert?: boolean;
-      readonly relaySupportsAlertScheduling?: boolean;
-    } = {}) =>
+    const complete = (
+      input: {
+        readonly threadId?: ThreadId;
+        readonly eventKey?: string;
+        readonly suppressAlert?: boolean;
+        readonly relaySupportsAlertScheduling?: boolean;
+      } = {},
+    ) =>
       scheduler.completePublish({
         threadId: input.threadId ?? THREAD_ID,
         eventKey: input.eventKey ?? "event-1",
@@ -462,64 +451,66 @@ describe("notification scheduler", () => {
     }),
   );
 
-  it.effect("cancels a completed alert on visit, but an actionable wait survives reading until resolved", () =>
-    Effect.gen(function* () {
-      const visitEvent = {
-        type: "thread.visit-recorded",
-        threadId: THREAD_ID,
-      } as unknown as OrchestrationV2DomainEvent;
-      const completed = yield* makeHarness();
-      yield* completed.scheduler.start();
-      yield* completed.scheduler.drain();
-      yield* completed.prepare();
-      yield* completed.complete();
-      yield* completed.updateSnapshot(THREAD_ID, (snapshot) => ({
-        ...snapshot,
-        lastVisitedAtMs: 1_000,
-        latestRunCompletedAtMs: 0,
-      }));
-      yield* completed.scheduler.onDomainEvent(visitEvent);
-      yield* completed.scheduler.drain();
-      assert.isNull(yield* completed.store.get(THREAD_ID));
-      yield* TestClock.adjust("30 seconds");
-      yield* completed.scheduler.drain();
-      assert.lengthOf(completed.delivered, 0);
+  it.effect(
+    "cancels a completed alert on visit, but an actionable wait survives reading until resolved",
+    () =>
+      Effect.gen(function* () {
+        const visitEvent = {
+          type: "thread.visit-recorded",
+          threadId: THREAD_ID,
+        } as unknown as OrchestrationV2DomainEvent;
+        const completed = yield* makeHarness();
+        yield* completed.scheduler.start();
+        yield* completed.scheduler.drain();
+        yield* completed.prepare();
+        yield* completed.complete();
+        yield* completed.updateSnapshot(THREAD_ID, (snapshot) => ({
+          ...snapshot,
+          lastVisitedAtMs: 1_000,
+          latestRunCompletedAtMs: 0,
+        }));
+        yield* completed.scheduler.onDomainEvent(visitEvent);
+        yield* completed.scheduler.drain();
+        assert.isNull(yield* completed.store.get(THREAD_ID));
+        yield* TestClock.adjust("30 seconds");
+        yield* completed.scheduler.drain();
+        assert.lengthOf(completed.delivered, 0);
 
-      const waitState = makeState({
-        phase: "waiting_for_input",
-        headline: "Waiting for input",
-      });
-      const waiting = yield* makeHarness({
-        initialSnapshot: {
-          state: waitState,
-          eventKey: "wait-1",
-          latestRunCompletedAtMs: null,
-        },
-      });
-      yield* waiting.scheduler.start();
-      yield* waiting.scheduler.drain();
-      yield* waiting.prepare({ state: waitState, eventKey: "wait-1" });
-      yield* waiting.complete({ eventKey: "wait-1" });
-      yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
-        ...snapshot,
-        lastVisitedAtMs: 10_000,
-      }));
-      yield* waiting.scheduler.onDomainEvent(visitEvent);
-      yield* waiting.scheduler.drain();
-      assert.equal((yield* waiting.store.get(THREAD_ID))?.eventKey, "wait-1");
+        const waitState = makeState({
+          phase: "waiting_for_input",
+          headline: "Waiting for input",
+        });
+        const waiting = yield* makeHarness({
+          initialSnapshot: {
+            state: waitState,
+            eventKey: "wait-1",
+            latestRunCompletedAtMs: null,
+          },
+        });
+        yield* waiting.scheduler.start();
+        yield* waiting.scheduler.drain();
+        yield* waiting.prepare({ state: waitState, eventKey: "wait-1" });
+        yield* waiting.complete({ eventKey: "wait-1" });
+        yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
+          ...snapshot,
+          lastVisitedAtMs: 10_000,
+        }));
+        yield* waiting.scheduler.onDomainEvent(visitEvent);
+        yield* waiting.scheduler.drain();
+        assert.equal((yield* waiting.store.get(THREAD_ID))?.eventKey, "wait-1");
 
-      yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
-        ...snapshot,
-        state: makeState({ phase: "running", headline: "Agent is working" }),
-        eventKey: null,
-      }));
-      yield* waiting.scheduler.onDomainEvent(visitEvent);
-      yield* waiting.scheduler.drain();
-      assert.isNull(yield* waiting.store.get(THREAD_ID));
-      yield* TestClock.adjust("30 seconds");
-      yield* waiting.scheduler.drain();
-      assert.lengthOf(waiting.delivered, 0);
-    }),
+        yield* waiting.updateSnapshot(THREAD_ID, (snapshot) => ({
+          ...snapshot,
+          state: makeState({ phase: "running", headline: "Agent is working" }),
+          eventKey: null,
+        }));
+        yield* waiting.scheduler.onDomainEvent(visitEvent);
+        yield* waiting.scheduler.drain();
+        assert.isNull(yield* waiting.store.get(THREAD_ID));
+        yield* TestClock.adjust("30 seconds");
+        yield* waiting.scheduler.drain();
+        assert.lengthOf(waiting.delivered, 0);
+      }),
   );
 
   it.effect("revalidates immediately before delivery and drops superseded events", () =>
@@ -679,9 +670,6 @@ describe("notification scheduler", () => {
       yield* store.delete({ threadId: THREAD_ID, eventKey: "event-1" });
       assert.isNull(yield* store.get(THREAD_ID));
       assert.deepStrictEqual(yield* store.list(), []);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

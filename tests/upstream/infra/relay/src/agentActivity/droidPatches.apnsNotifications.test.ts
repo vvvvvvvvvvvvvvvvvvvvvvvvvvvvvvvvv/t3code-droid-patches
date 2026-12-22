@@ -200,42 +200,45 @@ describe("APNs scheduled alert delivery", () => {
     }).pipe(Effect.provide(layerFor(queuedJobs)));
   });
 
-  it.effect("forces a push notification past the terminal freshness window for push-only devices", () => {
-    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
-    const device = target({
-      activity_push_token: null,
-      preferences_json: JSON.stringify({
-        liveActivitiesEnabled: false,
-        notificationsEnabled: true,
-        notifyOnApproval: true,
-        notifyOnInput: true,
-        notifyOnCompletion: true,
-        notifyOnFailure: true,
-      }),
-    });
-    return Effect.gen(function* () {
-      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
-      const result = yield* deliveries.sendForTarget({
-        target: device,
-        aggregate: null,
-        state,
-        nowMs: 10_000_000,
-        alertMode: "force",
-        alertId: "event-1",
+  it.effect(
+    "forces a push notification past the terminal freshness window for push-only devices",
+    () => {
+      const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+      const device = target({
+        activity_push_token: null,
+        preferences_json: JSON.stringify({
+          liveActivitiesEnabled: false,
+          notificationsEnabled: true,
+          notifyOnApproval: true,
+          notifyOnInput: true,
+          notifyOnCompletion: true,
+          notifyOnFailure: true,
+        }),
       });
-      expect(result?.kind).toBe("push_notification");
-      expect(queuedJobs).toHaveLength(1);
-      expect(queuedJobs[0]?.payload).toMatchObject({
-        kind: "push_notification",
-        forceAlert: true,
-        notification: {
-          title: "Thread",
-          body: "Done: Project",
-          phase: "completed",
-          updatedAt: state.updatedAt,
-        },
-      });
-      expect(queuedJobs[0]?.payload.jobId).toContain("event-1");
-    }).pipe(Effect.provide(layerFor(queuedJobs)));
-  });
+      return Effect.gen(function* () {
+        const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+        const result = yield* deliveries.sendForTarget({
+          target: device,
+          aggregate: null,
+          state,
+          nowMs: 10_000_000,
+          alertMode: "force",
+          alertId: "event-1",
+        });
+        expect(result?.kind).toBe("push_notification");
+        expect(queuedJobs).toHaveLength(1);
+        expect(queuedJobs[0]?.payload).toMatchObject({
+          kind: "push_notification",
+          forceAlert: true,
+          notification: {
+            title: "Thread",
+            body: "Done: Project",
+            phase: "completed",
+            updatedAt: state.updatedAt,
+          },
+        });
+        expect(queuedJobs[0]?.payload.jobId).toContain("event-1");
+      }).pipe(Effect.provide(layerFor(queuedJobs)));
+    },
+  );
 });
