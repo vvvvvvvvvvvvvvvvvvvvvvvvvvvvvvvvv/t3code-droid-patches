@@ -24,9 +24,9 @@ describe("background activity thread presence", () => {
       });
       expect(retainedBackgroundScopes(environmentId)).toEqual([{ type: "thread", threadId }]);
 
-      yield* first();
+      yield* first;
       expect(retainedBackgroundScopes(environmentId)).toEqual([{ type: "thread", threadId }]);
-      yield* second();
+      yield* second;
       expect(retainedBackgroundScopes(environmentId)).toEqual([]);
 
       const malformed = yield* observeBackgroundActivitySubscription({
@@ -35,7 +35,7 @@ describe("background activity thread presence", () => {
         input: {},
       });
       expect(retainedBackgroundScopes(environmentId)).toEqual([]);
-      yield* malformed();
+      yield* malformed;
     }),
   );
 });
