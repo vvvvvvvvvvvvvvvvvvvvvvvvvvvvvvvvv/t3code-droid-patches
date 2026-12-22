@@ -1707,7 +1707,7 @@ index dfb95285..cfafe7b1 100644
        assert.deepStrictEqual(yield* runMigrations(), []);
        assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
 diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
-index a16b9d99..11c529d3 100644
+index a16b9d99..b9069a66 100644
 --- a/apps/server/src/relay/AgentAwarenessRelay.ts
 +++ b/apps/server/src/relay/AgentAwarenessRelay.ts
 @@ -11,6 +11,7 @@ import {
@@ -2085,7 +2085,7 @@ index a16b9d99..11c529d3 100644
      if (state !== null && childRequestId !== undefined) {
        childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
      }
-@@ -898,6 +1088,293 @@ export const make = Effect.gen(function* () {
+@@ -898,6 +1088,295 @@ export const make = Effect.gen(function* () {
      return pending;
    });
  
@@ -2156,7 +2156,9 @@ index a16b9d99..11c529d3 100644
 +    if (relayConfig.environmentCredential === rejectedEnvironmentCredential) {
 +      return { _tag: "dropped" as const, reason: "relay-rejected" };
 +    }
-+    const clientExit = yield* Effect.exit(makeRelayClient(relayConfig));
++    const clientExit = yield* Effect.exit(
++      makeRelayClient(relayConfig).pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
++    );
 +    if (Exit.isFailure(clientExit)) {
 +      yield* Effect.logWarning("scheduled notification skipped; relay client unavailable", {
 +        scope: "notification-scheduler",
@@ -2379,7 +2381,7 @@ index a16b9d99..11c529d3 100644
    const processThreadPublish = Effect.fnUntraced(function* (threadId: ThreadId) {
      const retry = publishRetries.get(threadId);
      if (retry?.timer !== undefined) {
-@@ -1093,6 +1570,7 @@ export const make = Effect.gen(function* () {
+@@ -1093,6 +1572,7 @@ export const make = Effect.gen(function* () {
            });
            break;
        }
@@ -2387,7 +2389,7 @@ index a16b9d99..11c529d3 100644
        yield* forkParked(
          Effect.sleep("1 second").pipe(
            Effect.andThen(publishActiveThreadsWhenConfigured(startupState !== "enabled")),
-@@ -1140,7 +1618,8 @@ export const make = Effect.gen(function* () {
+@@ -1140,7 +1620,8 @@ export const make = Effect.gen(function* () {
  
    return AgentAwarenessRelay.of({
      publishThread,
