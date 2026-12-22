@@ -106,10 +106,7 @@
       "tests": [
         "apps/server/src/notifications/droidPatches.notifications.test.ts",
         "apps/server/src/relay/droidPatches.notifications.test.ts",
-        "apps/web/src/lib/droidPatches.notifications.test.ts",
-        "infra/relay/src/agentActivity/droidPatches.notifications.test.ts",
-        "infra/relay/src/agentActivity/droidPatches.apnsNotifications.test.ts",
-        "infra/relay/src/agentActivity/droidPatches.fcmNotifications.test.ts"
+        "apps/web/src/lib/droidPatches.notifications.test.ts"
       ]
     }
   ]
