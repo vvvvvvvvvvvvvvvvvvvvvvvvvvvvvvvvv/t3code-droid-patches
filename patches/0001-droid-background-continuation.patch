@@ -32,7 +32,7 @@ index 49bcd6811..b020f8a75 100644
        ? {
            clientCapabilitiesMeta: {
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index cfde6952a..f953a8fee 100644
+index cfde6952a..5521f4244 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
 @@ -2088,6 +2088,8 @@ interface ActiveAcpTurn {
@@ -44,7 +44,16 @@ index cfde6952a..f953a8fee 100644
    /** Confirmed T3 MCP tool outputs keyed by `${toolCallId}\0${tool}\0${inputHash}`. */
    readonly claimedToolResults: Map<string, unknown>;
    /** Image characters recovered into `claimedToolResults` this turn. */
-@@ -2170,6 +2172,8 @@ interface ActiveAcpTurn {
+@@ -2104,6 +2106,8 @@ interface ActiveAcpTurn {
+   readonly subagentsBySessionId: Map<string, ActiveAcpSubagent>;
+   readonly pendingSubagentNotifications: Map<string, Array<EffectAcpSchema.SessionNotification>>;
+   readonly unawaitedToolCallIds: Set<string>;
++  /** Rows closed by `terminalizeOpenForegroundTools`; the early close must not block finalization. */
++  readonly terminalizedToolCallIds: Set<string>;
+   readonly plans: Map<
+     string,
+     {
+@@ -2170,6 +2174,8 @@ interface ActiveAcpTurn {
    completedPreSteerStep: { readonly reply: ActiveTextSegment | null } | null;
  }
  
@@ -53,7 +62,7 @@ index cfde6952a..f953a8fee 100644
  const PROMPT_OUTCOME_CHECK_TIMEOUT = Duration.seconds(5);
  /** Bounds `readPromptBackgroundActivity`; send and steer hold runtime permits while it runs. */
  const PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT = Duration.seconds(5);
-@@ -3558,6 +3562,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -3558,6 +3564,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
          } | null>(null);
          // Native subagents can outlive interrupts; carry lineage forward to finish their original turn items.
          const carryoverSubagents = yield* Ref.make<AcpCarryoverSubagents | null>(null);
@@ -63,7 +72,15 @@ index cfde6952a..f953a8fee 100644
          // Released outliving tool calls → the completed turn that owns their row. Ended calls stay,
          // bounded, so a later authoritative terminal still corrects the row on its run.
          const detachedUnawaitedTools = yield* Ref.make<ReadonlyMap<string, ActiveAcpTurn>>(
-@@ -6306,6 +6313,33 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6284,6 +6293,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+             // A tool that never started has nothing to report later.
+             for (const tool of context.tools.values()) {
+               if (ignoreTool?.(tool) === true) continue;
++              if (context.terminalizedToolCallIds.has(tool.toolCallId)) continue;
+               if (
+                 toolStatus(tool.status) === "running" &&
+                 !context.unawaitedToolCallIds.has(tool.toolCallId) &&
+@@ -6306,6 +6316,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
            return false;
          };
  
@@ -74,6 +91,7 @@ index cfde6952a..f953a8fee 100644
 +          if (openAgentRequests.size > 0 || agentRequests.size > 0) return true;
 +          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
 +          for (const tool of context.tools.values()) {
++            if (context.terminalizedToolCallIds.has(tool.toolCallId)) continue;
 +            const status = toolStatus(tool.status);
 +            if (status !== "pending" && status !== "running" && status !== "waiting") continue;
 +            if (countsTool(tool)) return true;
@@ -97,7 +115,7 @@ index cfde6952a..f953a8fee 100644
          const rearmDeferredFinalize =
            /* Provider events include streaming deltas; avoid a span for each update. */
            Effect.fnUntraced(function* (context: ActiveAcpTurn) {
-@@ -6314,6 +6348,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6314,6 +6352,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              if (hasDeferredBackgroundWork(context)) return;
              yield* scheduleDeferredFinalize(context);
            });
@@ -115,7 +133,7 @@ index cfde6952a..f953a8fee 100644
  
          interface OutlivingSubagentCandidate {
            readonly subagent: ActiveAcpSubagent;
-@@ -6694,7 +6739,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6694,7 +6743,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
            projectedStatus?: ProjectedToolStatus,
            rawPayload?: unknown,
          ) {
@@ -126,7 +144,7 @@ index cfde6952a..f953a8fee 100644
            const merged = mergeToolCallState(previous, incoming);
            const toolCall = flavor.normalizeToolCall?.(merged) ?? merged;
            context.tools.set(toolCall.toolCallId, toolCall);
-@@ -6782,7 +6829,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6782,7 +6833,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              nativeId: toolCall.toolCallId,
              strength: "strong" as const,
            };
@@ -138,7 +156,7 @@ index cfde6952a..f953a8fee 100644
            context.toolStartedAt.set(toolCall.toolCallId, startedAt);
            const completedAt = completedAtForStatus(status, now);
            const title = toolCall.title ?? null;
-@@ -8600,11 +8650,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -8600,11 +8654,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                    Effect.ensuring(
                      runRuntimeCallbackAtGeneration(
                        generation,
@@ -151,7 +169,7 @@ index cfde6952a..f953a8fee 100644
                      ).pipe(Effect.asVoid),
                    ),
                  );
-@@ -9359,10 +9405,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -9359,10 +9409,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  trackedTurn !== null && params.sessionId === (yield* Ref.get(activeSessionId))
                    ? trackedTurn.tools.get(params.toolCall.toolCallId)
                    : undefined;
@@ -170,7 +188,7 @@ index cfde6952a..f953a8fee 100644
                ) {
                  if (!(yield* awaitRequestTurn(handlerGeneration)))
                    return { outcome: { outcome: "cancelled" } } as const;
-@@ -9370,9 +9421,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -9370,9 +9425,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                const admitted = yield* runRuntimeCallbackAtGeneration(
                  handlerGeneration,
                  Effect.gen(function* () {
@@ -181,7 +199,7 @@ index cfde6952a..f953a8fee 100644
                    const disposition = dispositionFor(
                      context?.input.runtimePolicy ?? latestRuntimePolicy,
                      policyRequest(
-@@ -9429,11 +9478,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -9429,11 +9482,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  Effect.ensuring(
                    runRuntimeCallbackAtGeneration(
                      handlerGeneration,
@@ -194,7 +212,7 @@ index cfde6952a..f953a8fee 100644
                    ).pipe(Effect.asVoid),
                  ),
                );
-@@ -10513,7 +10558,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10513,7 +10562,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
          const terminalizeOpenForegroundTools = Effect.fnUntraced(function* (
            context: ActiveAcpTurn,
            status: "completed" | "failed" = "completed",
@@ -203,19 +221,19 @@ index cfde6952a..f953a8fee 100644
          ) {
            for (const tool of context.tools.values()) {
              if (status === "completed" && context.unawaitedToolCallIds.has(tool.toolCallId)) {
-@@ -10522,7 +10567,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10522,6 +10571,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              if (!acpCompletedTurnShouldTerminalizeTool(tool, { ...flavor, extractSubagentUpdate }))
                continue;
              if (options?.unstartedOnly === true && tool.status !== "pending") continue;
--            yield* emitTool(context, tool, status);
 +            if (options?.keepOutliving === true && flavor.toolOutlivesPrompt?.(tool) === true)
 +              continue;
-+            // Store the status too, so the deferred finalize stops counting the tool as open.
-+            yield* emitTool(context, { ...tool, status }, status);
++            // Keep the agent-reported status in `tools` so a late output chunk still projects
++            // through the finalized-row guard; track the early close separately.
++            context.terminalizedToolCallIds.add(tool.toolCallId);
+             yield* emitTool(context, tool, status);
            }
          });
- 
-@@ -10902,6 +10950,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10902,6 +10956,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                });
              }
            }
@@ -232,7 +250,7 @@ index cfde6952a..f953a8fee 100644
            yield* Ref.set(activeTurn, null);
            yield* reportRuntimeGone;
            if ((settledStatus === "completed" || keepsHeldWork) && !directStopQuarantine) {
-@@ -10927,24 +10985,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10927,24 +10991,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
          scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (context) {
            if (!defersFinalizeForBackgroundWork) return;
            if (!context.promptSettled || context.finalized || context.interrupted) return;
@@ -270,7 +288,7 @@ index cfde6952a..f953a8fee 100644
              if (pendingReply) {
                context.replyOpen = true;
                context.steerBoundary?.onReplyResumed?.();
-@@ -11983,6 +12046,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -11983,6 +12052,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                        : false;
                    if (context.finalized) return;
                    if (deferredBackgroundWork || pendingReply) {
@@ -283,7 +301,7 @@ index cfde6952a..f953a8fee 100644
                      if (!pendingReply && !pendingSteerReply) {
                        yield* settlePendingPromptSteers(context, status);
                      }
-@@ -12257,6 +12326,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12257,6 +12332,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  new Map(current).set(requestedSessionId, initialNativeMetadata),
                );
              }
@@ -291,7 +309,7 @@ index cfde6952a..f953a8fee 100644
              const context: ActiveAcpTurn = {
                input: turnInput,
                providerTurnId,
-@@ -12289,6 +12359,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12289,6 +12365,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
                nativeMetadata: initialNativeMetadata,
                tools: new Map(),
@@ -302,3 +320,11 @@ index cfde6952a..f953a8fee 100644
                claimedToolResults: new Map(),
                recoveredImageChars: 0,
                drainedToolResultKeys: new Set(),
+@@ -12300,6 +12380,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+               subagentsBySessionId: new Map(),
+               pendingSubagentNotifications: new Map(),
+               unawaitedToolCallIds: new Set(),
++              terminalizedToolCallIds: new Set(),
+               plans: new Map(),
+               interrupted: false,
+               finalized: false,
