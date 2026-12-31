@@ -206,6 +206,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     streamStoredEventsFrom: () => Stream.empty,
     streamDomainEvents: Stream.empty,
     streamDomainEventsFrom: () => Stream.empty,
+    streamReactorEvents: () => Stream.empty,
   });
   const requests: RecordedRequest[] = [];
   const fetch: typeof globalThis.fetch = Object.assign(
