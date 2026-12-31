@@ -258,6 +258,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
       getEnvironmentId: Effect.succeed(ENVIRONMENT_ID),
       getDescriptor: unused(),
     }),
+    Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(ENVIRONMENT_ID),
+    }),
     Effect.provideService(ProjectService.ProjectService, {
       create: unused,
       bootstrap: unused,
