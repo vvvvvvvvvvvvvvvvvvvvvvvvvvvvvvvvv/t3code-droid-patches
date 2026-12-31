@@ -1,5 +1,5 @@
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index bac7028f3..888cab771 100644
+index bac7028f3..073b97209 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
 @@ -46,7 +46,7 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
@@ -20,10 +20,15 @@ index bac7028f3..888cab771 100644
    /** Tools the agent failed after Stop; later updates keep them interrupted. */
    readonly stoppedToolCallIds: Set<string>;
    readonly toolUpdatesSkipped: Map<string, number>;
-@@ -6881,6 +6883,31 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6881,6 +6883,36 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                toolCall.toolCallId,
              ),
            });
++          const inputVariant = nonEmptyText(rawInputRecord?.variant, "").toLowerCase();
++          const outputIsBashResult =
++            nonEmptyText(rawOutputRecord?.type, "").toLowerCase() === "bash" &&
++            commandExitCode(rawOutput) !== undefined;
++          const projectAsCommandExecution = inputVariant === "monitor" || outputIsBashResult;
 +          // Some agents (Droid in script mode) report T3 calls with no MCP name or _meta; only a
 +          // page this thread published identifies the call. Reads, commands and failures keep their rows.
 +          const unnamedRender =
@@ -52,7 +57,7 @@ index bac7028f3..888cab771 100644
            let turnItem: OrchestrationV2TurnItem;
            if (toolCall.toolCallId.startsWith("acp-compaction:")) {
              const summary =
-@@ -7068,6 +7095,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -7068,6 +7100,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
              yield* rearmDeferredFinalize(context);
              return;
@@ -69,7 +74,7 @@ index bac7028f3..888cab771 100644
            } else {
              turnItem = buildAcpStandardToolTurnItem({
                base,
-@@ -12379,6 +12416,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12379,6 +12421,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                recoveredImageChars: 0,
                drainedToolResultKeys: new Set(),
                closedInputRecoveryKeys: new Set(),
