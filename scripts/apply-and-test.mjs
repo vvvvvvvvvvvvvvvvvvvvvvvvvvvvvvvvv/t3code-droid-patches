@@ -167,23 +167,35 @@ export function applyAndTest({
     let appliedFile;
     let lastFailure;
     for (const candidate of candidates) {
-      const checkResult = run(
-        "git",
-        ["apply", "--3way", "--check", "--whitespace=nowarn", candidate],
-        { cwd: upstreamDir },
-      );
-      if (checkResult.status !== 0) {
-        lastFailure = checkResult;
-        continue;
+      // Attempt the patch against the index so a conflicting variant cannot leave the next
+      // candidate's worktree or index dirty. A failed candidate restores the snapshot and the
+      // loop tries the next variant; a successful one materializes the index into the worktree.
+      run("git", ["add", "-A"], { cwd: upstreamDir });
+      const snapshot = run("git", ["write-tree"], { cwd: upstreamDir });
+      if (snapshot.status !== 0) {
+        throw new Error(`Failed to snapshot ${upstreamDir}:\n${outputTail(snapshot)}`);
       }
       const applyResult = run(
         "git",
-        ["apply", "--3way", "--whitespace=nowarn", candidate],
+        ["apply", "--3way", "--cached", "--whitespace=nowarn", candidate],
         { cwd: upstreamDir },
       );
       if (applyResult.status !== 0) {
+        lastFailure = applyResult;
+        const restoreResult = run("git", ["read-tree", snapshot.stdout.trim()], {
+          cwd: upstreamDir,
+        });
+        if (restoreResult.status !== 0) {
+          throw new Error(
+            `Failed to restore ${upstreamDir} after ${patch.id}:\n${outputTail(restoreResult)}`,
+          );
+        }
+        continue;
+      }
+      const checkoutResult = run("git", ["checkout-index", "-a", "-f"], { cwd: upstreamDir });
+      if (checkoutResult.status !== 0) {
         throw new Error(
-          `Failed to apply ${patch.id} with git apply --3way:\n${outputTail(applyResult)}`,
+          `Failed to write ${patch.id} into ${upstreamDir}:\n${outputTail(checkoutResult)}`,
         );
       }
       appliedFile = candidate;

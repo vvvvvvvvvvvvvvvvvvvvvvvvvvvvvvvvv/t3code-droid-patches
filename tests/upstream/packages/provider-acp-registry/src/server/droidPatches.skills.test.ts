@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import { normalizeAcpRegistryCommands } from "./probe.ts";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 
 describe("Factory Droid skill classification", () => {

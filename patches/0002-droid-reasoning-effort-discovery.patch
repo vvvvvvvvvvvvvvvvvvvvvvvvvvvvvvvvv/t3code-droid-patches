@@ -1,8 +1,8 @@
 diff --git a/packages/provider-acp-registry/src/server/probe.ts b/packages/provider-acp-registry/src/server/probe.ts
-index 2413e8ff..fb88ca7d 100644
+index c40901a6c..3033be201 100644
 --- a/packages/provider-acp-registry/src/server/probe.ts
 +++ b/packages/provider-acp-registry/src/server/probe.ts
-@@ -72,16 +72,40 @@ const boundedNonBlankPath = (value: string, maximumLength: number): string | und
+@@ -69,16 +69,40 @@ const boundedNonBlankPath = (value: string, maximumLength: number): string | und
  
  /**
   * The session's reasoning option with the levels a model advertises in `_meta`, in the
@@ -48,7 +48,7 @@ index 2413e8ff..fb88ca7d 100644
      typeof level === "object" &&
      level !== null &&
      "value" in level &&
-@@ -242,14 +266,15 @@ export function normalizeAcpRegistryLiveConfiguration(
+@@ -230,14 +254,15 @@ export function normalizeAcpRegistryLiveConfiguration(
    const modelOption = findModelConfigOption(configOptions);
    const currentModelId =
      modelOption?.type === "select" ? modelOption.currentValue : modelState?.currentModelId;
@@ -66,14 +66,15 @@ index 2413e8ff..fb88ca7d 100644
            id: model.value,
            name: model.name,
            description: model.description ?? null,
-@@ -261,10 +286,14 @@ export function normalizeAcpRegistryLiveConfiguration(
+@@ -249,10 +274,14 @@ export function normalizeAcpRegistryLiveConfiguration(
    const effortOption =
      configOptions.find((option) => option.category === "thought_level") ??
      configOptions.find(isAcpThoughtLevelOption);
+-  const models = normalizeModels(candidates).map((model) => {
 +  const choiceFactories = new Map(
 +    modelChoices?.map((choice) => [choice.value, choice._meta?.factory]),
 +  );
-   const models = normalizeModels(candidates, boundedCurrentModelId).map((model) => {
++  const models = normalizeModels(candidates).map((model) => {
      const reasoningEffort = advertisedReasoningEffort(
        effortOption,
        modelState?.availableModels.find((info) => info.modelId === model.id)?._meta,

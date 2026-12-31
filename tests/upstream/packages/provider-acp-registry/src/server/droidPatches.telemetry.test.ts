@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -97,12 +98,11 @@ describe("Factory Droid usage telemetry", () => {
         },
         "2026-12-04T02:40:33.351Z",
       );
-      // Subagent sessions are included in the parent's inclusive usage and must not double-count.
+      // Worker sessions record their own usage; count each session's own tokenUsage once.
       yield* writeSettings(
         path.join(sessions, "project-b", "ses-sub.settings.json"),
         {
           model: "claude-opus-5-5",
-          callingSessionId: "ses-1",
           providerLockTimestamp: "2026-12-04T03:00:00.000Z",
           tokenUsage: { inputTokens: 9_999, outputTokens: 9_999 },
         },
@@ -218,6 +218,22 @@ describe("Factory Droid usage telemetry", () => {
           speed: "standard",
           dedupeKey: "factory:ses-old",
         },
+        {
+          provider: "factory",
+          timestampMs: Date.parse("2026-12-04T03:00:00.000Z"),
+          model: "claude-opus-5-5",
+          sessionId: "ses-sub",
+          totals: {
+            uncachedInputTokens: 9_999,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 9_999,
+            reasoningTokens: 0,
+          },
+          reportedCostUsd: null,
+          speed: "standard",
+          dedupeKey: "factory:ses-sub",
+        },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -232,8 +248,6 @@ describe("Factory Droid usage telemetry", () => {
       yield* writeJson(nullablePath, {
         model: null,
         providerLockTimestamp: null,
-        callingSessionId: null,
-        subagent: null,
         tokenUsage: {
           inputTokens: 5,
           outputTokens: 2,

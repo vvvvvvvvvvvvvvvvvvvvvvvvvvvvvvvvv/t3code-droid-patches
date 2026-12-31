@@ -1,0 +1,3610 @@
+diff --git a/apps/server/src/background/BackgroundPolicy.ts b/apps/server/src/background/BackgroundPolicy.ts
+index d51fa63bd..3b2f04025 100644
+--- a/apps/server/src/background/BackgroundPolicy.ts
++++ b/apps/server/src/background/BackgroundPolicy.ts
+@@ -15,11 +15,31 @@ import * as DateTime from "effect/DateTime";
+ import * as Context from "effect/Context";
+ import * as Effect from "effect/Effect";
+ import * as Layer from "effect/Layer";
++import * as PubSub from "effect/PubSub";
+ import * as Ref from "effect/Ref";
++import * as Stream from "effect/Stream";
+ 
+ import * as ServerSettings from "../serverSettings.ts";
+ import * as HostPowerMonitor from "./HostPowerMonitor.ts";
+ 
++export class BackgroundPresenceChanges extends Context.Service<
++  BackgroundPresenceChanges,
++  {
++    readonly changes: Stream.Stream<void>;
++    readonly notify: () => Effect.Effect<void>;
++  }
++>()("t3/background/BackgroundPolicy/BackgroundPresenceChanges") {}
++
++const makePresenceChanges = Effect.gen(function* () {
++  const changes = yield* PubSub.sliding<void>(1);
++  return BackgroundPresenceChanges.of({
++    changes: Stream.fromPubSub(changes),
++    notify: Effect.fn("BackgroundPresenceChanges.notify")(() =>
++      PubSub.publish(changes, undefined).pipe(Effect.asVoid),
++    ),
++  });
++});
++
+ export class BackgroundPolicy extends Context.Service<
+   BackgroundPolicy,
+   {
+@@ -196,6 +216,7 @@ function computeSnapshot(input: {
+ export const make = Effect.fn("background.policy.make")(function* () {
+   const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
+   const serverSettings = yield* ServerSettings.ServerSettingsService;
++  const presenceChanges = yield* BackgroundPresenceChanges;
+   const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
+ 
+   const backgroundActivitySettings = serverSettings.getSettings.pipe(
+@@ -234,21 +255,24 @@ export const make = Effect.fn("background.policy.make")(function* () {
+       expiresAt,
+     };
+     yield* Ref.update(leasesRef, (leases) => upsertClientActivityLease(leases, lease, now));
++    yield* presenceChanges.notify();
+   });
+ 
+   const removeRpcClient: BackgroundPolicy["Service"]["removeRpcClient"] = (
+     sessionId,
+     rpcClientId,
+   ) =>
+-    Ref.update(leasesRef, (leases) => {
++    Ref.modify(leasesRef, (leases) => {
+       const next = new Map(leases);
++      let removed = false;
+       for (const [key, lease] of next) {
+         if (lease.sessionId === sessionId && lease.rpcClientId === rpcClientId) {
+           next.delete(key);
++          removed = true;
+         }
+       }
+-      return next;
+-    });
++      return [removed, next] as const;
++    }).pipe(Effect.flatMap((removed) => (removed ? presenceChanges.notify() : Effect.void)));
+ 
+   const shouldRunScopeWork: BackgroundPolicy["Service"]["shouldRunScopeWork"] = Effect.fn(
+     "BackgroundPolicy.shouldRunScopeWork",
+@@ -277,15 +301,18 @@ export const make = Effect.fn("background.policy.make")(function* () {
+       Effect.andThen(
+         Effect.gen(function* () {
+           const now = yield* DateTime.now;
+-          yield* Ref.update(leasesRef, (leases) => {
++          const removed = yield* Ref.modify(leasesRef, (leases) => {
+             const next = new Map(leases);
++            let expired = false;
+             for (const [key, lease] of next) {
+               if (!isLeaseActive(lease, now)) {
+                 next.delete(key);
++                expired = true;
+               }
+             }
+-            return next;
++            return [expired, next] as const;
+           });
++          if (removed) yield* presenceChanges.notify();
+         }),
+       ),
+     ),
+@@ -301,4 +328,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
+   });
+ });
+ 
+-export const layer = Layer.effect(BackgroundPolicy, make());
++export const layer = Layer.effect(BackgroundPolicy, make()).pipe(
++  Layer.provideMerge(Layer.effect(BackgroundPresenceChanges, makePresenceChanges)),
++);
+diff --git a/apps/server/src/notifications/NotificationPolicy.ts b/apps/server/src/notifications/NotificationPolicy.ts
+new file mode 100644
+index 000000000..fddb48687
+--- /dev/null
++++ b/apps/server/src/notifications/NotificationPolicy.ts
+@@ -0,0 +1,139 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ClientActivityLease } from "@t3tools/contracts/background";
++import * as DateTime from "effect/DateTime";
++
++export const NOTIFICATION_SCHEDULE_PHASES = [
++  "waiting_for_approval",
++  "waiting_for_input",
++  "completed",
++  "failed",
++] as const;
++export type NotificationSchedulePhase = (typeof NOTIFICATION_SCHEDULE_PHASES)[number];
++
++export function isNotificationSchedulePhase(
++  phase: string | null | undefined,
++): phase is NotificationSchedulePhase {
++  return (
++    phase === "waiting_for_approval" ||
++    phase === "waiting_for_input" ||
++    phase === "completed" ||
++    phase === "failed"
++  );
++}
++
++export type NotificationCategory = "completed" | "attention" | "failure";
++
++export function notificationCategory(phase: NotificationSchedulePhase): NotificationCategory {
++  switch (phase) {
++    case "completed":
++      return "completed";
++    case "failed":
++      return "failure";
++    case "waiting_for_approval":
++    case "waiting_for_input":
++      return "attention";
++  }
++}
++
++export type NotificationPresence =
++  | "affected-thread"
++  | "other-thread"
++  | "background"
++  | "disconnected";
++
++export const NOTIFICATION_DELAYS_MS = {
++  "affected-thread": {
++    completed: 5 * 60 * 1_000,
++    attention: 2 * 60 * 1_000,
++    failure: 30 * 1_000,
++  },
++  "other-thread": {
++    completed: 3 * 60 * 1_000,
++    attention: 60 * 1_000,
++    failure: 30 * 1_000,
++  },
++  background: {
++    completed: 60 * 1_000,
++    attention: 30 * 1_000,
++    failure: 15 * 1_000,
++  },
++  disconnected: {
++    completed: 15 * 1_000,
++    attention: 15 * 1_000,
++    failure: 15 * 1_000,
++  },
++} as const satisfies Record<NotificationPresence, Record<NotificationCategory, number>>;
++
++export function notificationDelayMs(
++  phase: NotificationSchedulePhase,
++  presence: NotificationPresence,
++): number {
++  return NOTIFICATION_DELAYS_MS[presence][notificationCategory(phase)];
++}
++
++function isInteractiveWebOrDesktopLease(lease: ClientActivityLease): boolean {
++  return lease.clientKind === "web" || lease.clientKind === "desktop-renderer";
++}
++
++function isForegroundLease(lease: ClientActivityLease, now: DateTime.Utc): boolean {
++  return (
++    DateTime.isGreaterThan(lease.expiresAt, now) &&
++    lease.visible &&
++    (lease.focused || lease.recentlyInteracted) &&
++    lease.appState !== "background" &&
++    lease.appState !== "inactive"
++  );
++}
++
++function leaseViewsThread(lease: ClientActivityLease, threadId: ThreadId): boolean {
++  return lease.scopes.some((scope) => scope.type === "thread" && scope.threadId === threadId);
++}
++
++/** Presence from shared web/desktop activity leases only; mobile reports are not used for notification timing. */
++export function classifyNotificationPresence(input: {
++  readonly leases: ReadonlyArray<ClientActivityLease>;
++  readonly threadId: ThreadId;
++  readonly now: DateTime.Utc;
++}): NotificationPresence {
++  const active = input.leases.filter(
++    (lease) =>
++      isInteractiveWebOrDesktopLease(lease) && DateTime.isGreaterThan(lease.expiresAt, input.now),
++  );
++  if (active.length === 0) {
++    return "disconnected";
++  }
++  const foreground = active.filter((lease) => isForegroundLease(lease, input.now));
++  if (foreground.length === 0) {
++    return "background";
++  }
++  return foreground.some((lease) => leaseViewsThread(lease, input.threadId))
++    ? "affected-thread"
++    : "other-thread";
++}
++
++export function notificationDeadlineAtMs(input: {
++  readonly eventAtMs: number;
++  readonly phase: NotificationSchedulePhase;
++  readonly presence: NotificationPresence;
++}): { readonly deadlineAtMs: number; readonly delayMs: number } {
++  const delayMs = notificationDelayMs(input.phase, input.presence);
++  return { deadlineAtMs: input.eventAtMs + delayMs, delayMs };
++}
++
++/** Presence changes may pull a pending deadline earlier, but never push it later. */
++export function accelerateNotificationDeadline(input: {
++  readonly currentDeadlineAtMs: number;
++  readonly eventAtMs: number;
++  readonly phase: NotificationSchedulePhase;
++  readonly presence: NotificationPresence;
++}): {
++  readonly deadlineAtMs: number;
++  readonly delayMs: number;
++  readonly accelerated: boolean;
++} {
++  const delayMs = notificationDelayMs(input.phase, input.presence);
++  const candidate = input.eventAtMs + delayMs;
++  return candidate < input.currentDeadlineAtMs
++    ? { deadlineAtMs: candidate, delayMs, accelerated: true }
++    : { deadlineAtMs: input.currentDeadlineAtMs, delayMs, accelerated: false };
++}
+diff --git a/apps/server/src/notifications/NotificationScheduleStore.ts b/apps/server/src/notifications/NotificationScheduleStore.ts
+new file mode 100644
+index 000000000..2d243de7a
+--- /dev/null
++++ b/apps/server/src/notifications/NotificationScheduleStore.ts
+@@ -0,0 +1,262 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import {
++  RelayAgentActivityState as RelayAgentActivityStateSchema,
++  type RelayAgentActivityState,
++} from "@t3tools/contracts/relay";
++import * as Context from "effect/Context";
++import * as Effect from "effect/Effect";
++import * as Layer from "effect/Layer";
++import * as Schema from "effect/Schema";
++import * as SqlClient from "effect/sql/SqlClient";
++
++import {
++  isNotificationSchedulePhase,
++  type NotificationSchedulePhase,
++} from "./NotificationPolicy.ts";
++
++export interface NotificationScheduleRecord {
++  readonly threadId: ThreadId;
++  readonly environmentId: string;
++  readonly eventKey: string;
++  readonly phase: NotificationSchedulePhase;
++  readonly state: RelayAgentActivityState;
++  readonly eventAtMs: number;
++  readonly deadlineAtMs: number;
++  readonly attempts: number;
++  readonly published: boolean;
++  readonly createdAtMs: number;
++  readonly updatedAtMs: number;
++}
++
++export class NotificationScheduleStoreError extends Schema.TaggedError<NotificationScheduleStoreError>()(
++  "NotificationScheduleStoreError",
++  {
++    operation: Schema.Literals(["list", "get", "upsert", "delete", "decode", "encode"]),
++    threadId: Schema.NullOr(Schema.String),
++    cause: Schema.Defect(),
++  },
++) {
++  override get message(): string {
++    return this.threadId === null
++      ? `Failed to ${this.operation} notification schedules.`
++      : `Failed to ${this.operation} the notification schedule for thread ${this.threadId}.`;
++  }
++}
++
++export class NotificationScheduleStore extends Context.Service<
++  NotificationScheduleStore,
++  {
++    readonly list: () => Effect.Effect<
++      ReadonlyArray<NotificationScheduleRecord>,
++      NotificationScheduleStoreError
++    >;
++    readonly get: (
++      threadId: ThreadId,
++    ) => Effect.Effect<NotificationScheduleRecord | null, NotificationScheduleStoreError>;
++    readonly upsert: (
++      record: NotificationScheduleRecord,
++    ) => Effect.Effect<void, NotificationScheduleStoreError>;
++    readonly delete: (input: {
++      readonly threadId: ThreadId;
++      readonly eventKey?: string;
++    }) => Effect.Effect<void, NotificationScheduleStoreError>;
++  }
++>()("t3/notifications/NotificationScheduleStore") {}
++
++type NotificationScheduleRow = {
++  readonly thread_id: string;
++  readonly environment_id: string;
++  readonly event_key: string;
++  readonly phase: string;
++  readonly state_json: string;
++  readonly event_at_ms: number;
++  readonly deadline_at_ms: number;
++  readonly attempts: number;
++  readonly published: number;
++  readonly created_at_ms: number;
++  readonly updated_at_ms: number;
++};
++
++const decodeStateJson = Schema.decodeUnknownEffect(
++  Schema.fromJsonString(RelayAgentActivityStateSchema),
++);
++const encodeStateJson = Schema.encodeEffect(Schema.fromJsonString(RelayAgentActivityStateSchema));
++
++function rowToRecord(
++  row: NotificationScheduleRow,
++): Effect.Effect<NotificationScheduleRecord, NotificationScheduleStoreError> {
++  if (!isNotificationSchedulePhase(row.phase)) {
++    return Effect.fail(
++      new NotificationScheduleStoreError({
++        operation: "decode",
++        threadId: row.thread_id,
++        cause: new Error(`Unknown notification phase '${row.phase}'.`),
++      }),
++    );
++  }
++  return decodeStateJson(row.state_json).pipe(
++    Effect.map((state) => ({
++      threadId: row.thread_id as ThreadId,
++      environmentId: row.environment_id,
++      eventKey: row.event_key,
++      phase: row.phase as NotificationSchedulePhase,
++      state,
++      eventAtMs: Number(row.event_at_ms),
++      deadlineAtMs: Number(row.deadline_at_ms),
++      attempts: Number(row.attempts),
++      published: Number(row.published) !== 0,
++      createdAtMs: Number(row.created_at_ms),
++      updatedAtMs: Number(row.updated_at_ms),
++    })),
++    Effect.mapError(
++      (cause) =>
++        new NotificationScheduleStoreError({
++          operation: "decode",
++          threadId: row.thread_id,
++          cause,
++        }),
++    ),
++  );
++}
++
++const make = Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++
++  return NotificationScheduleStore.of({
++    list: Effect.fn("NotificationScheduleStore.list")(function* () {
++      const rows = yield* sql<NotificationScheduleRow>`
++        SELECT
++          thread_id, environment_id, event_key, phase, state_json,
++          event_at_ms, deadline_at_ms, attempts, published,
++          created_at_ms, updated_at_ms
++        FROM notification_schedules
++        ORDER BY deadline_at_ms, thread_id
++      `.pipe(
++        Effect.mapError(
++          (cause) =>
++            new NotificationScheduleStoreError({
++              operation: "list",
++              threadId: null,
++              cause,
++            }),
++        ),
++      );
++      return yield* Effect.forEach(rows, rowToRecord);
++    }),
++    get: Effect.fn("NotificationScheduleStore.get")(function* (threadId) {
++      const rows = yield* sql<NotificationScheduleRow>`
++        SELECT
++          thread_id, environment_id, event_key, phase, state_json,
++          event_at_ms, deadline_at_ms, attempts, published,
++          created_at_ms, updated_at_ms
++        FROM notification_schedules
++        WHERE thread_id = ${threadId}
++        LIMIT 1
++      `.pipe(
++        Effect.mapError(
++          (cause) =>
++            new NotificationScheduleStoreError({
++              operation: "get",
++              threadId,
++              cause,
++            }),
++        ),
++      );
++      const row = rows[0];
++      return row === undefined ? null : yield* rowToRecord(row);
++    }),
++    upsert: Effect.fn("NotificationScheduleStore.upsert")(function* (record) {
++      const stateJson = yield* encodeStateJson(record.state).pipe(
++        Effect.mapError(
++          (cause) =>
++            new NotificationScheduleStoreError({
++              operation: "encode",
++              threadId: record.threadId,
++              cause,
++            }),
++        ),
++      );
++      yield* sql`
++        INSERT INTO notification_schedules (
++          thread_id, environment_id, event_key, phase, state_json,
++          event_at_ms, deadline_at_ms, attempts, published,
++          created_at_ms, updated_at_ms
++        )
++        VALUES (
++          ${record.threadId}, ${record.environmentId}, ${record.eventKey}, ${record.phase},
++          ${stateJson}, ${record.eventAtMs}, ${record.deadlineAtMs}, ${record.attempts},
++          ${record.published ? 1 : 0}, ${record.createdAtMs}, ${record.updatedAtMs}
++        )
++        ON CONFLICT (thread_id) DO UPDATE SET
++          environment_id = excluded.environment_id,
++          event_key = excluded.event_key,
++          phase = excluded.phase,
++          state_json = excluded.state_json,
++          event_at_ms = excluded.event_at_ms,
++          deadline_at_ms = excluded.deadline_at_ms,
++          attempts = excluded.attempts,
++          published = excluded.published,
++          created_at_ms = excluded.created_at_ms,
++          updated_at_ms = excluded.updated_at_ms
++      `.pipe(
++        Effect.mapError(
++          (cause) =>
++            new NotificationScheduleStoreError({
++              operation: "upsert",
++              threadId: record.threadId,
++              cause,
++            }),
++        ),
++      );
++    }),
++    delete: Effect.fn("NotificationScheduleStore.delete")(function* (input) {
++      const query =
++        input.eventKey === undefined
++          ? sql`DELETE FROM notification_schedules WHERE thread_id = ${input.threadId}`
++          : sql`DELETE FROM notification_schedules
++                WHERE thread_id = ${input.threadId} AND event_key = ${input.eventKey}`;
++      yield* query.pipe(
++        Effect.mapError(
++          (cause) =>
++            new NotificationScheduleStoreError({
++              operation: "delete",
++              threadId: input.threadId,
++              cause,
++            }),
++        ),
++      );
++    }),
++  });
++});
++
++export const layer = Layer.effect(NotificationScheduleStore, make);
++
++export function makeMemoryStore(
++  initial: ReadonlyArray<NotificationScheduleRecord> = [],
++): NotificationScheduleStore["Service"] {
++  const records = new Map<ThreadId, NotificationScheduleRecord>(
++    initial.map((record) => [record.threadId, record]),
++  );
++  return {
++    list: () =>
++      Effect.sync(() =>
++        [...records.values()].toSorted(
++          (left, right) =>
++            left.deadlineAtMs - right.deadlineAtMs || left.threadId.localeCompare(right.threadId),
++        ),
++      ),
++    get: (threadId) => Effect.sync(() => records.get(threadId) ?? null),
++    upsert: (record) =>
++      Effect.sync(() => {
++        records.set(record.threadId, record);
++      }),
++    delete: (input) =>
++      Effect.sync(() => {
++        const current = records.get(input.threadId);
++        if (current === undefined) return;
++        if (input.eventKey === undefined || current.eventKey === input.eventKey) {
++          records.delete(input.threadId);
++        }
++      }),
++  };
++}
+diff --git a/apps/server/src/notifications/NotificationScheduler.ts b/apps/server/src/notifications/NotificationScheduler.ts
+new file mode 100644
+index 000000000..d25e92c2b
+--- /dev/null
++++ b/apps/server/src/notifications/NotificationScheduler.ts
+@@ -0,0 +1,1102 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { BackgroundPolicySnapshot } from "@t3tools/contracts/background";
++import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
++import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
++import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
++import * as Cause from "effect/Cause";
++import * as Clock from "effect/Clock";
++import * as DateTime from "effect/DateTime";
++import * as Duration from "effect/Duration";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
++import * as Queue from "effect/Queue";
++import * as Ref from "effect/Ref";
++import * as Schema from "effect/Schema";
++import * as Stream from "effect/Stream";
++
++import {
++  accelerateNotificationDeadline,
++  classifyNotificationPresence,
++  isNotificationSchedulePhase,
++  notificationDeadlineAtMs,
++  type NotificationPresence,
++  type NotificationSchedulePhase,
++} from "./NotificationPolicy.ts";
++import type {
++  NotificationScheduleRecord,
++  NotificationScheduleStore,
++} from "./NotificationScheduleStore.ts";
++
++export interface NotificationThreadSnapshot {
++  readonly state: RelayAgentActivityState | null;
++  readonly eventKey: string | null;
++  readonly lastVisitedAtMs: number | null;
++  readonly latestRunCompletedAtMs: number | null;
++  readonly archived: boolean;
++  readonly deleted: boolean;
++  readonly settled: boolean;
++  readonly snoozed: boolean;
++}
++
++export type NotificationDeliveryOutcome =
++  | { readonly _tag: "delivered" }
++  | { readonly _tag: "dropped"; readonly reason: string }
++  | {
++      readonly _tag: "retry";
++      readonly retryAfterMs?: number;
++      readonly reason?: string;
++    };
++
++export type NotificationPublishOutcome =
++  | { readonly _tag: "supported" }
++  | { readonly _tag: "unsupported" }
++  | { readonly _tag: "dropped"; readonly reason: string }
++  | { readonly _tag: "retry"; readonly reason?: string };
++
++export interface NotificationPublishIntent {
++  readonly suppressAlert: boolean;
++  readonly eventKey: string | null;
++}
++
++export class NotificationSchedulerDependencyError extends Schema.TaggedError<NotificationSchedulerDependencyError>()(
++  "NotificationSchedulerDependencyError",
++  {
++    operation: Schema.Literals([
++      "readThreadState",
++      "presenceSnapshot",
++      "ensureSuppressedPublished",
++      "deliverAlert",
++      "domainEvents",
++    ]),
++    cause: Schema.Defect(),
++  },
++) {
++  override get message(): string {
++    return `Notification scheduler dependency '${this.operation}' failed.`;
++  }
++}
++
++export interface NotificationSchedulerDeps {
++  readonly store: NotificationScheduleStore["Service"];
++  readonly readThreadState: (
++    threadId: ThreadId,
++  ) => Effect.Effect<NotificationThreadSnapshot | null, NotificationSchedulerDependencyError>;
++  readonly presence?: {
++    readonly snapshot: Effect.Effect<
++      BackgroundPolicySnapshot,
++      NotificationSchedulerDependencyError
++    >;
++    readonly changes: Stream.Stream<void, NotificationSchedulerDependencyError>;
++  };
++  readonly domainEvents: Stream.Stream<
++    OrchestrationV2DomainEvent,
++    NotificationSchedulerDependencyError
++  >;
++  readonly ensureSuppressedPublished: (input: {
++    readonly environmentId: string;
++    readonly threadId: ThreadId;
++    readonly eventKey: string;
++    readonly state: RelayAgentActivityState;
++  }) => Effect.Effect<NotificationPublishOutcome, NotificationSchedulerDependencyError>;
++  readonly deliverAlert: (input: {
++    readonly record: NotificationScheduleRecord;
++    readonly alertId: string;
++  }) => Effect.Effect<NotificationDeliveryOutcome, NotificationSchedulerDependencyError>;
++}
++
++export interface NotificationScheduler {
++  readonly preparePublish: (input: {
++    readonly environmentId: string;
++    readonly threadId: ThreadId;
++    readonly state: RelayAgentActivityState | null;
++    readonly eventKey: string | null;
++    readonly eventAtMs: number | null;
++    readonly relaySupportsAlertScheduling: boolean | undefined;
++  }) => Effect.Effect<NotificationPublishIntent>;
++  readonly completePublish: (input: {
++    readonly threadId: ThreadId;
++    readonly eventKey: string | null;
++    readonly suppressAlert: boolean;
++    readonly relaySupportsAlertScheduling: boolean;
++  }) => Effect.Effect<void>;
++  readonly onPresenceChanged: () => Effect.Effect<void>;
++  readonly onDomainEvent: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
++  readonly start: () => Effect.Effect<void>;
++  readonly drain: Effect.Effect<void>;
++}
++
++type PreparePublishInput = Parameters<NotificationScheduler["preparePublish"]>[0];
++type CompletePublishInput = Parameters<NotificationScheduler["completePublish"]>[0];
++
++type SchedulerCommand =
++  | {
++      readonly _tag: "prepare";
++      readonly input: PreparePublishInput;
++      readonly reply: Deferred.Deferred<NotificationPublishIntent>;
++    }
++  | {
++      readonly _tag: "complete";
++      readonly input: CompletePublishInput;
++      readonly reply: Deferred.Deferred<void>;
++    }
++  | { readonly _tag: "presence-changed"; readonly reply?: Deferred.Deferred<void> }
++  | {
++      readonly _tag: "domain-event";
++      readonly threadId: ThreadId;
++      readonly reply?: Deferred.Deferred<void>;
++    }
++  | { readonly _tag: "restore" }
++  | { readonly _tag: "tick"; readonly reply: Deferred.Deferred<void> };
++
++const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
++
++type Disposition =
++  | { readonly _tag: "current" }
++  | {
++      readonly _tag: "dropped";
++      readonly reason: string;
++    };
++
++function isAttentionPhase(phase: NotificationSchedulePhase): boolean {
++  return phase === "waiting_for_approval" || phase === "waiting_for_input";
++}
++
++function isTerminalPhase(phase: NotificationSchedulePhase): boolean {
++  return phase === "completed" || phase === "failed";
++}
++
++function stateUpdatedAtMs(state: RelayAgentActivityState): number | null {
++  const parsed = Date.parse(state.updatedAt);
++  return Number.isFinite(parsed) ? parsed : null;
++}
++
++function sameNotificationState(
++  left: RelayAgentActivityState,
++  right: RelayAgentActivityState,
++): boolean {
++  return (
++    left.environmentId === right.environmentId &&
++    left.threadId === right.threadId &&
++    left.projectTitle === right.projectTitle &&
++    left.threadTitle === right.threadTitle &&
++    left.phase === right.phase &&
++    left.headline === right.headline &&
++    left.detail === right.detail &&
++    left.modelTitle === right.modelTitle &&
++    left.updatedAt === right.updatedAt &&
++    left.deepLink === right.deepLink
++  );
++}
++
++function isAcknowledged(
++  phase: NotificationSchedulePhase,
++  state: RelayAgentActivityState,
++  snapshot: NotificationThreadSnapshot,
++): boolean {
++  if (!isTerminalPhase(phase)) return false;
++  const completedAtMs = snapshot.latestRunCompletedAtMs ?? stateUpdatedAtMs(state);
++  return (
++    completedAtMs !== null &&
++    snapshot.lastVisitedAtMs !== null &&
++    snapshot.lastVisitedAtMs >= completedAtMs
++  );
++}
++
++function evaluateDisposition(input: {
++  readonly phase: NotificationSchedulePhase;
++  readonly eventKey: string;
++  readonly state: RelayAgentActivityState;
++  readonly snapshot: NotificationThreadSnapshot | null;
++}): Disposition {
++  const snapshot = input.snapshot;
++  if (snapshot === null) {
++    return { _tag: "dropped", reason: "thread-missing" };
++  }
++  if (snapshot.deleted || snapshot.archived || snapshot.settled || snapshot.snoozed) {
++    return {
++      _tag: "dropped",
++      reason: snapshot.archived ? "archived" : snapshot.deleted ? "deleted" : "dismissed",
++    };
++  }
++  if (snapshot.state === null) {
++    return {
++      _tag: "dropped",
++      reason: isAttentionPhase(input.phase) ? "resolved" : "superseded",
++    };
++  }
++  if (!isNotificationSchedulePhase(snapshot.state.phase)) {
++    return {
++      _tag: "dropped",
++      reason: isAttentionPhase(input.phase) ? "resolved" : "superseded",
++    };
++  }
++  if (snapshot.eventKey !== input.eventKey || snapshot.state.phase !== input.phase) {
++    return {
++      _tag: "dropped",
++      reason:
++        isAttentionPhase(input.phase) && !isAttentionPhase(snapshot.state.phase)
++          ? "resolved"
++          : "superseded",
++    };
++  }
++  if (isAcknowledged(input.phase, input.state, snapshot)) {
++    return { _tag: "dropped", reason: "acknowledged" };
++  }
++  return { _tag: "current" };
++}
++
++function desiredPresence(
++  leases: ReadonlyArray<BackgroundPolicySnapshot["leases"][number]>,
++  threadId: ThreadId,
++  nowMs: number,
++): NotificationPresence {
++  return classifyNotificationPresence({
++    leases,
++    threadId,
++    now: DateTime.makeUnsafe(nowMs),
++  });
++}
++
++export const make = Effect.fn("NotificationScheduler.make")(function* (
++  deps: NotificationSchedulerDeps,
++) {
++  const scope = yield* Effect.scope;
++  const recordsRef = yield* Ref.make(new Map<ThreadId, NotificationScheduleRecord>());
++  const handledEventsRef = yield* Ref.make(new Map<ThreadId, string>());
++  const startedRef = yield* Ref.make(false);
++  const wake = yield* Queue.sliding<void>(1);
++  const signalWake = Queue.offer(wake, undefined).pipe(Effect.asVoid);
++  const nowMs = Clock.currentTimeMillis;
++
++  const getRecords = () => Ref.get(recordsRef);
++  const putRecord = (record: NotificationScheduleRecord) =>
++    Ref.update(recordsRef, (records) => new Map(records).set(record.threadId, record));
++  const removeRecordFromMemory = (threadId: ThreadId, eventKey: string) =>
++    Ref.update(recordsRef, (records) => {
++      const current = records.get(threadId);
++      if (current === undefined || current.eventKey !== eventKey) return records;
++      const next = new Map(records);
++      next.delete(threadId);
++      return next;
++    });
++
++  const persistRecord = (record: NotificationScheduleRecord): Effect.Effect<boolean> =>
++    Effect.exit(deps.store.upsert(record)).pipe(
++      Effect.flatMap((exit) =>
++        Exit.isFailure(exit)
++          ? Effect.logWarning("failed to persist notification schedule", {
++              scope: "notification-scheduler",
++              action: "persist-failed",
++              threadId: record.threadId,
++              phase: record.phase,
++              eventKey: record.eventKey,
++              cause: Cause.pretty(exit.cause),
++            }).pipe(Effect.as(false))
++          : Effect.succeed(true),
++      ),
++    );
++
++  const deletePersistedRecord = (record: NotificationScheduleRecord) =>
++    Effect.exit(deps.store.delete({ threadId: record.threadId, eventKey: record.eventKey })).pipe(
++      Effect.flatMap((exit) =>
++        Exit.isFailure(exit)
++          ? Effect.logWarning("failed to delete notification schedule", {
++              scope: "notification-scheduler",
++              action: "delete-failed",
++              threadId: record.threadId,
++              phase: record.phase,
++              eventKey: record.eventKey,
++              cause: Cause.pretty(exit.cause),
++            }).pipe(Effect.asVoid)
++          : Effect.void,
++      ),
++    );
++
++  const markHandled = (record: NotificationScheduleRecord) =>
++    Ref.update(handledEventsRef, (handled) =>
++      new Map(handled).set(record.threadId, record.eventKey),
++    );
++
++  const cancelRecord = Effect.fn("NotificationScheduler.cancelRecord")(function* (
++    record: NotificationScheduleRecord,
++    reason: string,
++    now: number,
++  ) {
++    yield* removeRecordFromMemory(record.threadId, record.eventKey);
++    if (reason !== "legacy-relay" && reason !== "suppression-unavailable") {
++      yield* markHandled(record);
++    }
++    yield* deletePersistedRecord(record);
++    yield* Effect.logInfo("notification cancelled", {
++      scope: "notification-scheduler",
++      action: "cancelled",
++      threadId: record.threadId,
++      environmentId: record.environmentId,
++      phase: record.phase,
++      eventKey: record.eventKey,
++      reason,
++      attempts: record.attempts,
++      deadlineAtMs: record.deadlineAtMs,
++      observedAtMs: now,
++    });
++    yield* signalWake;
++  });
++
++  const deleteDeliveredRecord = Effect.fn("NotificationScheduler.deleteDeliveredRecord")(function* (
++    record: NotificationScheduleRecord,
++  ) {
++    yield* removeRecordFromMemory(record.threadId, record.eventKey);
++    yield* markHandled(record);
++    yield* deletePersistedRecord(record);
++    yield* signalWake;
++  });
++
++  const scheduleRetry = Effect.fn("NotificationScheduler.scheduleRetry")(function* (
++    record: NotificationScheduleRecord,
++    now: number,
++    reason: string,
++    retryAfterMs?: number,
++  ) {
++    const attempts = record.attempts + 1;
++    const backoff = RETRY_DELAYS_MS[Math.min(attempts - 1, RETRY_DELAYS_MS.length - 1)] ?? 60_000;
++    const retryInMs = Math.max(retryAfterMs ?? 0, backoff);
++    const next: NotificationScheduleRecord = {
++      ...record,
++      attempts,
++      deadlineAtMs: now + retryInMs,
++      updatedAtMs: now,
++    };
++    yield* putRecord(next);
++    yield* persistRecord(next);
++    yield* Effect.logWarning("notification delivery failed; retrying", {
++      scope: "notification-scheduler",
++      action: "retry",
++      threadId: record.threadId,
++      environmentId: record.environmentId,
++      phase: record.phase,
++      eventKey: record.eventKey,
++      reason,
++      attempts,
++      retryInMs,
++      nextDeadlineAtMs: next.deadlineAtMs,
++    });
++    yield* signalWake;
++  });
++
++  const readPresenceSnapshot = () => {
++    const presence = deps.presence;
++    return presence === undefined
++      ? Effect.succeed(null)
++      : Effect.exit(presence.snapshot).pipe(
++          Effect.flatMap((exit) =>
++            Exit.isSuccess(exit)
++              ? Effect.succeed(exit.value)
++              : Effect.logWarning("failed to read client presence for notifications", {
++                  scope: "notification-scheduler",
++                  action: "presence-read-failed",
++                  cause: Cause.pretty(exit.cause),
++                }).pipe(Effect.as(null)),
++          ),
++        );
++  };
++
++  const readCurrentSnapshot = (threadId: ThreadId) => Effect.exit(deps.readThreadState(threadId));
++
++  const cancelForSnapshot = Effect.fn("NotificationScheduler.cancelForSnapshot")(function* (
++    record: NotificationScheduleRecord,
++    snapshot: NotificationThreadSnapshot | null,
++    now: number,
++  ) {
++    const disposition = evaluateDisposition({
++      phase: record.phase,
++      eventKey: record.eventKey,
++      state: record.state,
++      snapshot,
++    });
++    if (disposition._tag === "current") return false;
++    yield* cancelRecord(record, disposition.reason, now);
++    return true;
++  });
++
++  const processPrepare = Effect.fn("NotificationScheduler.processPrepare")(function* (
++    input: PreparePublishInput,
++  ) {
++    const now = yield* nowMs;
++    const current = (yield* getRecords()).get(input.threadId);
++    const state = input.state;
++    const eventKey = input.eventKey;
++    if (state === null || eventKey === null || !isNotificationSchedulePhase(state.phase)) {
++      if (current !== undefined) {
++        const reason =
++          state === null
++            ? "dismissed"
++            : isNotificationSchedulePhase(state.phase)
++              ? "superseded"
++              : isAttentionPhase(current.phase)
++                ? "resolved"
++                : "superseded";
++        yield* cancelRecord(current, reason, now);
++      }
++      return {
++        suppressAlert: false,
++        eventKey: null,
++      } satisfies NotificationPublishIntent;
++    }
++    const phase = state.phase;
++    if (input.relaySupportsAlertScheduling === false) {
++      if (current !== undefined) {
++        yield* cancelRecord(current, "suppression-unavailable", now);
++      }
++      return {
++        suppressAlert: false,
++        eventKey: null,
++      } satisfies NotificationPublishIntent;
++    }
++    const handledEvent = (yield* Ref.get(handledEventsRef)).get(input.threadId);
++    if (handledEvent === eventKey) {
++      if (current !== undefined && current.eventKey === eventKey) {
++        yield* removeRecordFromMemory(current.threadId, current.eventKey);
++        yield* deletePersistedRecord(current);
++      }
++      yield* Effect.logInfo("notification alert suppressed", {
++        scope: "notification-scheduler",
++        action: "suppression",
++        threadId: input.threadId,
++        environmentId: input.environmentId,
++        phase,
++        eventKey: eventKey,
++        reason: "already-handled",
++      });
++      return {
++        suppressAlert: true,
++        eventKey: eventKey,
++      } satisfies NotificationPublishIntent;
++    }
++    const snapshotExit = yield* readCurrentSnapshot(input.threadId);
++    const snapshot = Exit.isSuccess(snapshotExit) ? snapshotExit.value : null;
++    if (Exit.isFailure(snapshotExit)) {
++      yield* Effect.logWarning("failed to revalidate notification before publish", {
++        scope: "notification-scheduler",
++        action: "revalidate-failed",
++        threadId: input.threadId,
++        cause: Cause.pretty(snapshotExit.cause),
++      });
++    }
++    if (snapshot !== null) {
++      const disposition = evaluateDisposition({
++        phase,
++        eventKey: eventKey,
++        state,
++        snapshot,
++      });
++      if (disposition._tag !== "current") {
++        if (current !== undefined) {
++          yield* cancelRecord(
++            current,
++            current.eventKey === eventKey ? disposition.reason : "superseded",
++            now,
++          );
++        }
++        yield* Effect.logInfo("notification alert suppressed", {
++          scope: "notification-scheduler",
++          action: "suppression",
++          threadId: input.threadId,
++          environmentId: input.environmentId,
++          phase,
++          eventKey: eventKey,
++          reason: disposition.reason,
++        });
++        return {
++          suppressAlert: true,
++          eventKey: eventKey,
++        } satisfies NotificationPublishIntent;
++      }
++    }
++    if (current !== undefined && current.eventKey === eventKey) {
++      if (!sameNotificationState(current.state, state)) {
++        const next: NotificationScheduleRecord = {
++          ...current,
++          phase,
++          state,
++          published: false,
++          updatedAtMs: now,
++        };
++        yield* putRecord(next);
++        yield* persistRecord(next);
++      }
++      return {
++        suppressAlert: true,
++        eventKey: eventKey,
++      } satisfies NotificationPublishIntent;
++    }
++    if (current !== undefined) {
++      yield* cancelRecord(current, "superseded", now);
++    }
++    const leases = (yield* readPresenceSnapshot())?.leases ?? [];
++    const presence = desiredPresence(leases, input.threadId, now);
++    const eventAtMs = input.eventAtMs ?? stateUpdatedAtMs(state) ?? now;
++    const deadline = notificationDeadlineAtMs({
++      eventAtMs,
++      phase,
++      presence,
++    });
++    const record: NotificationScheduleRecord = {
++      threadId: input.threadId,
++      environmentId: input.environmentId,
++      eventKey: eventKey,
++      phase,
++      state,
++      eventAtMs,
++      deadlineAtMs: deadline.deadlineAtMs,
++      attempts: 0,
++      published: false,
++      createdAtMs: now,
++      updatedAtMs: now,
++    };
++    yield* putRecord(record);
++    const persisted = yield* persistRecord(record);
++    if (!persisted) {
++      yield* removeRecordFromMemory(record.threadId, record.eventKey);
++      return {
++        suppressAlert: false,
++        eventKey: null,
++      } satisfies NotificationPublishIntent;
++    }
++    yield* Effect.logInfo("notification scheduled", {
++      scope: "notification-scheduler",
++      action: "scheduled",
++      threadId: record.threadId,
++      environmentId: record.environmentId,
++      phase: record.phase,
++      eventKey: record.eventKey,
++      presence,
++      delayMs: deadline.delayMs,
++      eventAtMs,
++      deadlineAtMs: deadline.deadlineAtMs,
++    });
++    yield* signalWake;
++    return {
++      suppressAlert: true,
++      eventKey: eventKey,
++    } satisfies NotificationPublishIntent;
++  });
++
++  const processComplete = Effect.fn("NotificationScheduler.processComplete")(function* (
++    input: CompletePublishInput,
++  ) {
++    const eventKey = input.eventKey;
++    if (!input.suppressAlert || eventKey === null) return;
++    const current = (yield* getRecords()).get(input.threadId);
++    if (current === undefined || current.eventKey !== eventKey || current.published) {
++      return;
++    }
++    const now = yield* nowMs;
++    if (!input.relaySupportsAlertScheduling) {
++      yield* cancelRecord(current, "legacy-relay", now);
++      return;
++    }
++    const next: NotificationScheduleRecord = {
++      ...current,
++      published: true,
++      updatedAtMs: now,
++    };
++    yield* putRecord(next);
++    yield* persistRecord(next);
++    yield* signalWake;
++  });
++
++  const processRestore = Effect.fn("NotificationScheduler.processRestore")(function* () {
++    const now = yield* nowMs;
++    const exit = yield* Effect.exit(deps.store.list());
++    if (Exit.isFailure(exit)) {
++      yield* Effect.logWarning("failed to restore notification schedules", {
++        scope: "notification-scheduler",
++        action: "restore-failed",
++        cause: Cause.pretty(exit.cause),
++      });
++      return;
++    }
++    let restored = 0;
++    for (const record of exit.value) {
++      const snapshotExit = yield* readCurrentSnapshot(record.threadId);
++      if (Exit.isFailure(snapshotExit)) {
++        yield* putRecord(record);
++        restored += 1;
++        yield* Effect.logWarning("notification schedule kept while revalidation failed", {
++          scope: "notification-scheduler",
++          action: "restore-revalidate-failed",
++          threadId: record.threadId,
++          phase: record.phase,
++          cause: Cause.pretty(snapshotExit.cause),
++        });
++        continue;
++      }
++      const disposition = evaluateDisposition({
++        phase: record.phase,
++        eventKey: record.eventKey,
++        state: record.state,
++        snapshot: snapshotExit.value,
++      });
++      if (disposition._tag !== "current") {
++        yield* markHandled(record);
++        yield* deletePersistedRecord(record);
++        yield* Effect.logInfo("notification cancelled", {
++          scope: "notification-scheduler",
++          action: "cancelled",
++          threadId: record.threadId,
++          environmentId: record.environmentId,
++          phase: record.phase,
++          eventKey: record.eventKey,
++          reason: disposition.reason,
++          restored: true,
++          observedAtMs: now,
++        });
++        continue;
++      }
++      yield* putRecord(record);
++      restored += 1;
++    }
++    if (restored > 0) {
++      yield* Effect.logInfo("notification schedules restored after restart", {
++        scope: "notification-scheduler",
++        action: "restored",
++        count: restored,
++      });
++    }
++    yield* signalWake;
++  });
++
++  const processPresenceChanged = Effect.fn("NotificationScheduler.processPresenceChanged")(
++    function* () {
++      const records = yield* getRecords();
++      if (records.size === 0) return;
++      const snapshot = yield* readPresenceSnapshot();
++      if (snapshot === null) return;
++      const now = yield* nowMs;
++      for (const record of records.values()) {
++        if (record.attempts > 0) continue;
++        const presence = desiredPresence(snapshot.leases, record.threadId, now);
++        const accelerated = accelerateNotificationDeadline({
++          currentDeadlineAtMs: record.deadlineAtMs,
++          eventAtMs: record.eventAtMs,
++          phase: record.phase,
++          presence,
++        });
++        if (!accelerated.accelerated) continue;
++        const next: NotificationScheduleRecord = {
++          ...record,
++          deadlineAtMs: accelerated.deadlineAtMs,
++          updatedAtMs: now,
++        };
++        yield* putRecord(next);
++        yield* persistRecord(next);
++        yield* Effect.logInfo("notification accelerated", {
++          scope: "notification-scheduler",
++          action: "accelerated",
++          threadId: record.threadId,
++          environmentId: record.environmentId,
++          phase: record.phase,
++          eventKey: record.eventKey,
++          presence,
++          delayMs: accelerated.delayMs,
++          previousDeadlineAtMs: record.deadlineAtMs,
++          deadlineAtMs: accelerated.deadlineAtMs,
++          eventAtMs: record.eventAtMs,
++        });
++      }
++      yield* signalWake;
++    },
++  );
++
++  const processDomainEvent = Effect.fn("NotificationScheduler.processDomainEvent")(function* (
++    threadId: ThreadId,
++  ) {
++    const current = (yield* getRecords()).get(threadId);
++    if (current === undefined) return;
++    const snapshotExit = yield* readCurrentSnapshot(threadId);
++    if (Exit.isFailure(snapshotExit)) {
++      yield* Effect.logWarning("notification revalidation failed for domain event", {
++        scope: "notification-scheduler",
++        action: "revalidate-failed",
++        threadId,
++        phase: current.phase,
++        cause: Cause.pretty(snapshotExit.cause),
++      });
++      return;
++    }
++    const now = yield* nowMs;
++    yield* cancelForSnapshot(current, snapshotExit.value, now);
++  });
++
++  const processDueRecord = Effect.fn("NotificationScheduler.processDueRecord")(function* (
++    record: NotificationScheduleRecord,
++    now: number,
++    batchSize: number,
++  ) {
++    const snapshotExit = yield* readCurrentSnapshot(record.threadId);
++    if (Exit.isFailure(snapshotExit)) {
++      yield* Effect.logWarning("notification revalidation failed before delivery", {
++        scope: "notification-scheduler",
++        action: "revalidate-failed",
++        threadId: record.threadId,
++        phase: record.phase,
++        cause: Cause.pretty(snapshotExit.cause),
++      });
++      yield* scheduleRetry(record, now, "revalidation-failed");
++      return;
++    }
++    const disposition = evaluateDisposition({
++      phase: record.phase,
++      eventKey: record.eventKey,
++      state: record.state,
++      snapshot: snapshotExit.value,
++    });
++    if (disposition._tag !== "current") {
++      yield* cancelRecord(record, disposition.reason, now);
++      return;
++    }
++    let active = record;
++    if (!active.published) {
++      const ensureExit = yield* Effect.exit(
++        deps.ensureSuppressedPublished({
++          environmentId: active.environmentId,
++          threadId: active.threadId,
++          eventKey: active.eventKey,
++          state: active.state,
++        }),
++      );
++      if (Exit.isFailure(ensureExit)) {
++        yield* Effect.logWarning("notification suppressed publish recheck failed", {
++          scope: "notification-scheduler",
++          action: "suppress-publish-failed",
++          threadId: active.threadId,
++          phase: active.phase,
++          cause: Cause.pretty(ensureExit.cause),
++        });
++        yield* scheduleRetry(active, now, "suppress-publish-failed");
++        return;
++      }
++      const outcome = ensureExit.value;
++      if (outcome._tag === "unsupported") {
++        yield* cancelRecord(active, "legacy-relay", now);
++        return;
++      }
++      if (outcome._tag === "dropped") {
++        yield* cancelRecord(active, outcome.reason, now);
++        return;
++      }
++      if (outcome._tag === "retry") {
++        yield* scheduleRetry(active, now, outcome.reason ?? "suppress-publish-retry");
++        return;
++      }
++      active = { ...active, published: true, updatedAtMs: now };
++      yield* putRecord(active);
++      yield* persistRecord(active);
++    }
++    yield* Effect.logInfo("notification delivery attempt", {
++      scope: "notification-scheduler",
++      action: "delivery",
++      threadId: active.threadId,
++      environmentId: active.environmentId,
++      phase: active.phase,
++      eventKey: active.eventKey,
++      alertId: active.eventKey,
++      attempts: active.attempts,
++      eventAtMs: active.eventAtMs,
++      deadlineAtMs: active.deadlineAtMs,
++      batchSize,
++    });
++    const deliveryExit = yield* Effect.exit(
++      deps.deliverAlert({ record: active, alertId: active.eventKey }),
++    );
++    if (Exit.isFailure(deliveryExit)) {
++      yield* Effect.logWarning("notification delivery failed", {
++        scope: "notification-scheduler",
++        action: "delivery-failed",
++        threadId: active.threadId,
++        phase: active.phase,
++        eventKey: active.eventKey,
++        cause: Cause.pretty(deliveryExit.cause),
++      });
++      yield* scheduleRetry(active, now, "delivery-failed");
++      return;
++    }
++    const outcome = deliveryExit.value;
++    if (outcome._tag === "delivered") {
++      yield* deleteDeliveredRecord(active);
++      yield* Effect.logInfo("notification delivered", {
++        scope: "notification-scheduler",
++        action: "delivered",
++        threadId: active.threadId,
++        environmentId: active.environmentId,
++        phase: active.phase,
++        eventKey: active.eventKey,
++        attempts: active.attempts,
++        deadlineAtMs: active.deadlineAtMs,
++      });
++      return;
++    }
++    if (outcome._tag === "dropped") {
++      yield* deleteDeliveredRecord(active);
++      yield* Effect.logInfo("notification cancelled", {
++        scope: "notification-scheduler",
++        action: "cancelled",
++        threadId: active.threadId,
++        environmentId: active.environmentId,
++        phase: active.phase,
++        eventKey: active.eventKey,
++        reason: outcome.reason,
++        attempts: active.attempts,
++        observedAtMs: now,
++      });
++      return;
++    }
++    yield* scheduleRetry(active, now, outcome.reason ?? "delivery-retry", outcome.retryAfterMs);
++  });
++
++  const processTick = Effect.fn("NotificationScheduler.processTick")(function* () {
++    const now = yield* nowMs;
++    const records = yield* getRecords();
++    const due = [...records.values()]
++      .filter((record) => record.deadlineAtMs <= now)
++      .toSorted(
++        (left, right) =>
++          left.deadlineAtMs - right.deadlineAtMs || left.threadId.localeCompare(right.threadId),
++      );
++    if (due.length === 0) return;
++    yield* Effect.logInfo("processing due scheduled notifications", {
++      scope: "notification-scheduler",
++      action: "batch",
++      batchSize: due.length,
++      threadIds: due.map((record) => record.threadId),
++      observedAtMs: now,
++    });
++    for (const candidate of due) {
++      const current = (yield* getRecords()).get(candidate.threadId);
++      if (
++        current === undefined ||
++        current.eventKey !== candidate.eventKey ||
++        current.deadlineAtMs > now
++      ) {
++        continue;
++      }
++      yield* processDueRecord(current, now, due.length);
++    }
++    yield* signalWake;
++  });
++
++  const processPrepareWithReply = (
++    command: Extract<SchedulerCommand, { readonly _tag: "prepare" }>,
++  ) =>
++    processPrepare(command.input).pipe(
++      Effect.flatMap((intent) => Deferred.succeed(command.reply, intent)),
++      Effect.catchCause((cause) =>
++        Effect.logError("notification scheduling failed", {
++          scope: "notification-scheduler",
++          action: "prepare-failed",
++          threadId: command.input.threadId,
++          cause: Cause.pretty(cause),
++        }).pipe(
++          Effect.andThen(Deferred.succeed(command.reply, { suppressAlert: false, eventKey: null })),
++        ),
++      ),
++      Effect.asVoid,
++    );
++
++  const processCommand = (command: SchedulerCommand): Effect.Effect<void> => {
++    switch (command._tag) {
++      case "prepare":
++        return processPrepareWithReply(command);
++      case "complete":
++        return processComplete(command.input).pipe(
++          Effect.catchCause((cause) =>
++            Effect.logWarning("notification suppression confirmation failed", {
++              scope: "notification-scheduler",
++              action: "complete-failed",
++              threadId: command.input.threadId,
++              cause: Cause.pretty(cause),
++            }),
++          ),
++          Effect.ensuring(Deferred.succeed(command.reply, undefined).pipe(Effect.asVoid)),
++        );
++      case "presence-changed":
++        return processPresenceChanged().pipe(
++          Effect.catchCause((cause) =>
++            Effect.logWarning("notification presence sweep failed", {
++              scope: "notification-scheduler",
++              action: "presence-failed",
++              cause: Cause.pretty(cause),
++            }),
++          ),
++          Effect.ensuring(
++            command.reply === undefined
++              ? Effect.void
++              : Deferred.succeed(command.reply, undefined).pipe(Effect.asVoid),
++          ),
++        );
++      case "domain-event":
++        return processDomainEvent(command.threadId).pipe(
++          Effect.catchCause((cause) =>
++            Effect.logWarning("notification domain event revalidation failed", {
++              scope: "notification-scheduler",
++              action: "domain-event-failed",
++              threadId: command.threadId,
++              cause: Cause.pretty(cause),
++            }),
++          ),
++          Effect.ensuring(
++            command.reply === undefined
++              ? Effect.void
++              : Deferred.succeed(command.reply, undefined).pipe(Effect.asVoid),
++          ),
++        );
++      case "restore":
++        return processRestore().pipe(
++          Effect.catchCause((cause) =>
++            Effect.logWarning("notification schedule restore failed", {
++              scope: "notification-scheduler",
++              action: "restore-failed",
++              cause: Cause.pretty(cause),
++            }),
++          ),
++        );
++      case "tick":
++        return processTick().pipe(
++          Effect.ensuring(Deferred.succeed(command.reply, undefined).pipe(Effect.asVoid)),
++          Effect.catchCause((cause) =>
++            Effect.logWarning("notification delivery sweep failed", {
++              scope: "notification-scheduler",
++              action: "tick-failed",
++              cause: Cause.pretty(cause),
++            }),
++          ),
++        );
++    }
++  };
++
++  const worker = yield* makeDrainableWorker(processCommand);
++
++  const timerLoop = Effect.gen(function* () {
++    while (true) {
++      const records = [...(yield* getRecords()).values()];
++      const now = yield* nowMs;
++      let nextDeadline = Number.POSITIVE_INFINITY;
++      for (const record of records) {
++        if (record.deadlineAtMs < nextDeadline) nextDeadline = record.deadlineAtMs;
++      }
++      if (!Number.isFinite(nextDeadline)) {
++        yield* Queue.take(wake);
++        continue;
++      }
++      const remaining = nextDeadline - now;
++      if (remaining > 0) {
++        yield* Queue.take(wake).pipe(
++          Effect.timeoutOrElse({
++            duration: Duration.millis(remaining),
++            orElse: () => Effect.void,
++          }),
++        );
++        continue;
++      }
++      const reply = yield* Deferred.make<void>();
++      yield* worker.enqueue({ _tag: "tick", reply });
++      yield* Deferred.await(reply);
++    }
++  }).pipe(
++    Effect.catchCause((cause) =>
++      Effect.logWarning("notification scheduler timer stopped", {
++        scope: "notification-scheduler",
++        action: "timer-failed",
++        cause: Cause.pretty(cause),
++      }),
++    ),
++  );
++
++  const start = () =>
++    Ref.getAndSet(startedRef, true).pipe(
++      Effect.flatMap((started) =>
++        started
++          ? Effect.void
++          : Effect.gen(function* () {
++              yield* worker.enqueue({ _tag: "restore" });
++              yield* Stream.runForEach(deps.domainEvents, (event) =>
++                Ref.get(recordsRef).pipe(
++                  Effect.flatMap((records) =>
++                    records.has(event.threadId)
++                      ? worker.enqueue({ _tag: "domain-event", threadId: event.threadId })
++                      : Effect.void,
++                  ),
++                ),
++              ).pipe(
++                Effect.catchCause((cause) =>
++                  Effect.logWarning("notification scheduler domain event stream stopped", {
++                    scope: "notification-scheduler",
++                    action: "domain-stream-failed",
++                    cause: Cause.pretty(cause),
++                  }),
++                ),
++                Effect.forkIn(scope),
++              );
++              const presence = deps.presence;
++              if (presence !== undefined) {
++                yield* Stream.runForEach(presence.changes, () =>
++                  worker.enqueue({ _tag: "presence-changed" }),
++                ).pipe(
++                  Effect.catchCause((cause) =>
++                    Effect.logWarning("notification scheduler presence stream stopped", {
++                      scope: "notification-scheduler",
++                      action: "presence-stream-failed",
++                      cause: Cause.pretty(cause),
++                    }),
++                  ),
++                  Effect.forkIn(scope),
++                );
++              }
++              yield* timerLoop.pipe(Effect.forkIn(scope));
++              yield* signalWake;
++            }),
++      ),
++    );
++
++  const preparePublish = Effect.fn("NotificationScheduler.preparePublish")(function* (
++    input: PreparePublishInput,
++  ) {
++    const reply = yield* Deferred.make<NotificationPublishIntent>();
++    yield* worker.enqueue({ _tag: "prepare", input, reply });
++    return yield* Deferred.await(reply);
++  });
++  const completePublish = Effect.fn("NotificationScheduler.completePublish")(function* (
++    input: CompletePublishInput,
++  ) {
++    const reply = yield* Deferred.make<void>();
++    yield* worker.enqueue({ _tag: "complete", input, reply });
++    yield* Deferred.await(reply);
++  });
++  const onPresenceChanged = Effect.fn("NotificationScheduler.onPresenceChanged")(function* () {
++    const reply = yield* Deferred.make<void>();
++    yield* worker.enqueue({ _tag: "presence-changed", reply });
++    yield* Deferred.await(reply);
++  });
++  const onDomainEvent = Effect.fn("NotificationScheduler.onDomainEvent")(function* (
++    event: OrchestrationV2DomainEvent,
++  ) {
++    const reply = yield* Deferred.make<void>();
++    yield* worker.enqueue({ _tag: "domain-event", threadId: event.threadId, reply });
++    yield* Deferred.await(reply);
++  });
++
++  return {
++    preparePublish,
++    completePublish,
++    onPresenceChanged,
++    onDomainEvent,
++    start,
++    drain: Effect.gen(function* () {
++      const reply = yield* Deferred.make<void>();
++      yield* worker.enqueue({ _tag: "tick", reply });
++      yield* Deferred.await(reply);
++      yield* worker.drain;
++    }),
++  } satisfies NotificationScheduler;
++});
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index 46b945b76..205c9c9b1 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -1898,6 +1898,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
+     | "latestRunId"
+     | "hasActionableProposedPlan"
+     | "runningSubagentCount"
++    | "lastVisitedAt"
++    | "deletedAt"
+   >;
+ 
+ type ShellThreadRow = {
+@@ -14940,6 +14942,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+               pendingRuntimeRequest: state.pendingRuntimeRequest,
+               pendingBackgroundTasks: state.pendingBackgroundTasks,
+               runningSubagentCount: state.runningSubagentCount,
++              lastVisitedAt: state.thread.lastVisitedAt,
++              deletedAt: state.thread.deletedAt,
+             })),
+           ),
+         );
+diff --git a/apps/server/src/persistence/Migrations.ts b/apps/server/src/persistence/Migrations.ts
+index 38a0d260a..835ec9adb 100644
+--- a/apps/server/src/persistence/Migrations.ts
++++ b/apps/server/src/persistence/Migrations.ts
+@@ -549,6 +549,7 @@ const migrationEntries = [
+   ],
+   [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
+   [191, "SubagentThreadIndex", () => import("./Migrations/191_SubagentThreadIndex.ts")],
++  [192, "NotificationSchedules", () => import("./Migrations/192_NotificationSchedules.ts")],
+ ] as const;
+ 
+ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
+diff --git a/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts
+new file mode 100644
+index 000000000..bc868b303
+--- /dev/null
++++ b/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts
+@@ -0,0 +1,25 @@
++import * as Effect from "effect/Effect";
++import * as SqlClient from "effect/sql/SqlClient";
++
++export default Effect.gen(function* () {
++  const sql = yield* SqlClient.SqlClient;
++  yield* sql`
++    CREATE TABLE IF NOT EXISTS notification_schedules (
++      thread_id TEXT PRIMARY KEY,
++      environment_id TEXT NOT NULL,
++      event_key TEXT NOT NULL,
++      phase TEXT NOT NULL,
++      state_json TEXT NOT NULL,
++      event_at_ms INTEGER NOT NULL,
++      deadline_at_ms INTEGER NOT NULL,
++      attempts INTEGER NOT NULL DEFAULT 0,
++      published INTEGER NOT NULL DEFAULT 0,
++      created_at_ms INTEGER NOT NULL,
++      updated_at_ms INTEGER NOT NULL
++    )
++  `;
++  yield* sql`
++    CREATE INDEX IF NOT EXISTS notification_schedules_due_idx
++    ON notification_schedules (deadline_at_ms)
++  `;
++});
+diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
+index 97d8b4005..5deec4905 100644
+--- a/apps/server/src/relay/AgentAwarenessRelay.ts
++++ b/apps/server/src/relay/AgentAwarenessRelay.ts
+@@ -10,6 +10,7 @@ import {
+   RelayApi,
+   RelayAgentActivityPublishRateLimitedError,
+   RelayAuthInvalidError,
++  type RelayAgentActivityAlertProofPayload,
+   type RelayAgentActivityPublishProofPayload,
+   type RelayAgentActivityState,
+ } from "@t3tools/contracts/relay";
+@@ -22,13 +23,18 @@ import {
+ import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+ import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+ import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
+-import { normalizeRelayIssuer, RELAY_ACTIVITY_PUBLISH_TYP } from "@t3tools/shared/relayJwt";
++import {
++  normalizeRelayIssuer,
++  RELAY_ACTIVITY_ALERT_TYP,
++  RELAY_ACTIVITY_PUBLISH_TYP,
++} from "@t3tools/shared/relayJwt";
+ import * as Cause from "effect/Cause";
+ import * as Clock from "effect/Clock";
+ import * as Context from "effect/Context";
+ import * as SecureRandom from "effect/crypto/SecureRandom";
+ import * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
++import * as Exit from "effect/Exit";
+ import * as Fiber from "effect/Fiber";
+ import * as Latch from "effect/Latch";
+ import * as Layer from "effect/Layer";
+@@ -52,7 +58,17 @@ import {
+   RELAY_URL_SECRET,
+ } from "../cloud/config.ts";
+ import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
++import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
++import * as NotificationScheduler from "../notifications/NotificationScheduler.ts";
++import type {
++  NotificationDeliveryOutcome,
++  NotificationPublishIntent,
++  NotificationPublishOutcome,
++  NotificationThreadSnapshot,
++} from "../notifications/NotificationScheduler.ts";
++import { isNotificationSchedulePhase } from "../notifications/NotificationPolicy.ts";
++import * as NotificationScheduleStore from "../notifications/NotificationScheduleStore.ts";
+ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
+ import * as ProjectService from "../project/ProjectService.ts";
+@@ -289,6 +305,7 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
+   readonly environmentId: string;
+   readonly threadId: ThreadId;
+   readonly state: RelayAgentActivityState | null;
++  readonly alertMode?: "suppress";
+   readonly jti: string;
+ }) {
+   const now = yield* DateTime.now;
+@@ -303,11 +320,78 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
+     environmentId: input.environmentId as RelayAgentActivityPublishProofPayload["environmentId"],
+     threadId: input.threadId,
+     state: input.state,
++    ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
+   } satisfies RelayAgentActivityPublishProofPayload;
+   const signingKey = yield* EnvironmentSigningKey;
+   return yield* signingKey.sign({ typ: RELAY_ACTIVITY_PUBLISH_TYP, payload });
+ });
+ 
++const makeAlertProof = Effect.fn("makeAlertProof")(function* (input: {
++  readonly relayIssuer: string;
++  readonly environmentId: string;
++  readonly threadId: ThreadId;
++  readonly state: RelayAgentActivityState;
++  readonly alertId: string;
++  readonly jti: string;
++}) {
++  const now = yield* DateTime.now;
++  const expiresAt = DateTime.add(now, { minutes: 5 });
++  const payload = {
++    iss: `t3-env:${input.environmentId}`,
++    aud: normalizeRelayIssuer(input.relayIssuer),
++    sub: input.environmentId,
++    jti: input.jti,
++    iat: Math.floor(now.epochMilliseconds / 1_000),
++    exp: Math.floor(expiresAt.epochMilliseconds / 1_000),
++    environmentId: input.environmentId as RelayAgentActivityAlertProofPayload["environmentId"],
++    threadId: input.threadId,
++    state: input.state,
++    alertId: input.alertId,
++  } satisfies RelayAgentActivityAlertProofPayload;
++  const signingKey = yield* EnvironmentSigningKey;
++  return yield* signingKey.sign({ typ: RELAY_ACTIVITY_ALERT_TYP, payload });
++});
++
++function notificationEventKey(input: {
++  readonly state: RelayAgentActivityState | null;
++  readonly thread: AgentAwarenessThread | null;
++  readonly subagentWait: SubagentRequestAwareness | null;
++}): string | null {
++  const { state, thread, subagentWait } = input;
++  if (state === null || thread === null || !isNotificationSchedulePhase(state.phase)) {
++    return null;
++  }
++  if (state.phase === "completed" || state.phase === "failed") {
++    const completedAt =
++      thread.latestRunCompletedAt != null
++        ? DateTime.formatIso(thread.latestRunCompletedAt)
++        : state.updatedAt;
++    const run = thread.latestRunId != null ? thread.latestRunId : "run";
++    return JSON.stringify([thread.id, state.phase, `run:${run}:${completedAt}`]);
++  }
++  const request = thread.pendingRuntimeRequest;
++  let anchor: string;
++  if (request !== null && request.kind !== "auth_refresh") {
++    anchor = `request:${request.id}:${request.kind}`;
++  } else {
++    let task: { readonly taskId: string; readonly at: string } | null = null;
++    for (const candidate of thread.pendingBackgroundTasks ?? []) {
++      if (candidate.needsUserAction !== true) continue;
++      const at = candidate.needsUserActionAt ?? "";
++      if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
++        task = { taskId: candidate.taskId, at };
++      }
++    }
++    anchor =
++      task !== null
++        ? `background:${task.taskId}@${task.at}`
++        : subagentWait !== null
++          ? `subagent:${subagentWait.requestId}`
++          : `state:${state.updatedAt}`;
++  }
++  return JSON.stringify([thread.id, state.phase, anchor]);
++}
++
+ function describeThreadShellForAwareness(
+   thread: Option.Option<AgentAwarenessThread>,
+ ): Record<string, unknown> {
+@@ -469,11 +553,29 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
+   const random = yield* SecureRandom.SecureRandom;
+   const signingKey = yield* EnvironmentSigningKey;
++  const httpClient = yield* HttpClient.HttpClient;
+   const scope = yield* Effect.scope;
+   const startedAt = (yield* DateTime.now).epochMilliseconds;
+   const catchUpRequests = yield* Queue.dropping<void>(1);
+   const catchUpIdle = yield* Latch.make(true);
+   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
++  const scheduleStore = Option.getOrUndefined(
++    yield* Effect.serviceOption(NotificationScheduleStore.NotificationScheduleStore),
++  );
++  const backgroundPolicy = Option.getOrUndefined(
++    yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy),
++  );
++  const presenceChanges = Option.getOrUndefined(
++    yield* Effect.serviceOption(BackgroundPolicy.BackgroundPresenceChanges),
++  );
++  const schedulerPresence =
++    backgroundPolicy === undefined
++      ? undefined
++      : {
++          snapshot: backgroundPolicy.snapshot,
++          changes: presenceChanges?.changes ?? Stream.never,
++        };
++  let scheduler: NotificationScheduler.NotificationScheduler | undefined;
+   // Threads last published as starting or running, the only ones the heartbeat renews. True once
+   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
+   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
+@@ -555,6 +657,58 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+ 
+   let cachedRelayClient: Effect.Success<ReturnType<typeof makeRelayClient>> | undefined;
+   let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
++  let publishedRelaySupportsAlertScheduling: boolean | undefined;
++
++  const publishStateToRelay = Effect.fn("relay.agent_activity.publish")(function* (input: {
++    readonly relayIssuer: string;
++    readonly relayClient: Effect.Success<ReturnType<typeof makeRelayClient>>;
++    readonly environmentId: EnvironmentId;
++    readonly threadId: ThreadId;
++    readonly projectId: string | null;
++    readonly state: RelayAgentActivityState | null;
++    readonly reason: string;
++    readonly alertMode?: "suppress";
++  }) {
++    const proof = yield* makePublishProof({
++      relayIssuer: input.relayIssuer,
++      environmentId: input.environmentId,
++      threadId: input.threadId,
++      state: input.state,
++      ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
++      jti: yield* random.uuidV4(),
++    }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
++
++    yield* Effect.logInfo("publishing agent activity for thread", {
++      environmentId: input.environmentId,
++      threadId: input.threadId,
++      projectId: input.projectId,
++      statePhase: input.state?.phase ?? null,
++      hasState: input.state !== null,
++      reason: input.reason,
++    });
++
++    const response = yield* input.relayClient.server
++      .publishAgentActivity({
++        params: {
++          environmentId: input.environmentId,
++          threadId: input.threadId,
++        },
++        payload: {
++          state: input.state,
++          proof,
++          ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
++        },
++      })
++      .pipe(Effect.timeout("10 seconds"));
++
++    yield* Effect.logInfo("agent activity publish completed", {
++      environmentId: input.environmentId,
++      threadId: input.threadId,
++      ok: response.ok,
++      deliveries: deliveryStats(response.deliveries),
++    });
++    return response;
++  });
+ 
+   // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
+   const publishConfirmDeadlines = new Map<ThreadId, number>();
+@@ -609,6 +763,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+   const resetPublishedConnection = Effect.gen(function* () {
+     publishedRelayConfig = undefined;
+     cachedRelayClient = undefined;
++    publishedRelaySupportsAlertScheduling = undefined;
+     publishConfirmDeadlines.clear();
+     heldCompletions.clear();
+     heartbeatDueByWorkingThread.clear();
+@@ -675,51 +830,71 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+     }
+     const environmentId = yield* serverEnvironment.getEnvironmentId;
+ 
+-    const publishState = Effect.fn("relay.agent_activity.publish")(function* (input: {
++    const publishState = Effect.fn("relay.agent_activity.publish_state")(function* (input: {
+       readonly projectId: string | null;
+       readonly state: RelayAgentActivityState | null;
+       readonly reason: string;
++      readonly alertMode?: "suppress";
+     }) {
+       if (cachedRelayClient === undefined) {
+         cachedRelayClient = yield* makeRelayClient(relayConfig);
+       }
+-      const relayClient = cachedRelayClient;
+-      const proof = yield* makePublishProof({
++      return yield* publishStateToRelay({
+         relayIssuer: relayConfig.issuer,
+-        environmentId,
+-        threadId,
+-        state: input.state,
+-        jti: yield* random.uuidV4(),
+-      }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
+-
+-      yield* Effect.logInfo("publishing agent activity for thread", {
++        relayClient: cachedRelayClient,
+         environmentId,
+         threadId,
+         projectId: input.projectId,
+-        statePhase: input.state?.phase ?? null,
+-        hasState: input.state !== null,
++        state: input.state,
+         reason: input.reason,
++        ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
+       });
++    });
+ 
+-      const response = yield* relayClient.server
+-        .publishAgentActivity({
+-          params: {
+-            environmentId,
+-            threadId,
+-          },
+-          payload: {
+-            state: input.state,
+-            proof,
+-          },
+-        })
+-        .pipe(Effect.timeout("10 seconds"));
+-
+-      yield* Effect.logInfo("agent activity publish completed", {
+-        environmentId,
+-        threadId,
+-        ok: response.ok,
+-        deliveries: deliveryStats(response.deliveries),
+-      });
++    const publishCurrentState = Effect.fnUntraced(function* (input: {
++      readonly projectId: string | null;
++      readonly state: RelayAgentActivityState | null;
++      readonly reason: string;
++      readonly eventKey: string | null;
++    }) {
++      const publishIntent: NotificationPublishIntent =
++        scheduler === undefined
++          ? { suppressAlert: false, eventKey: null }
++          : yield* scheduler.preparePublish({
++              environmentId,
++              threadId,
++              state: input.state,
++              eventKey: input.eventKey,
++              eventAtMs: null,
++              relaySupportsAlertScheduling: publishedRelaySupportsAlertScheduling,
++            });
++      const response = yield* publishState({
++        projectId: input.projectId,
++        state: input.state,
++        reason: input.reason,
++        ...(publishIntent.suppressAlert ? { alertMode: "suppress" as const } : {}),
++      }).pipe(withRelayClientTracing);
++      const relaySupportsAlertScheduling = response.capabilities?.alertScheduling === true;
++      publishedRelaySupportsAlertScheduling = relaySupportsAlertScheduling;
++      if (scheduler !== undefined && publishIntent.suppressAlert) {
++        if (!relaySupportsAlertScheduling) {
++          yield* Effect.logWarning(
++            "relay does not support scheduled notifications; falling back to immediate alerts",
++            {
++              environmentId,
++              threadId,
++              statePhase: input.state?.phase ?? null,
++            },
++          );
++        }
++        yield* scheduler.completePublish({
++          threadId,
++          eventKey: publishIntent.eventKey,
++          suppressAlert: publishIntent.suppressAlert,
++          relaySupportsAlertScheduling,
++        });
++      }
++      return response;
+     });
+ 
+     // Read only this thread; full shell reads would make each activity event scale with all threads.
+@@ -847,11 +1022,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+       if (unsettled?.state?.phase === "completed") {
+         const completion = unsettled.state;
+         yield* setPendingRemoval(threadId, true);
+-        yield* publishState({
++        const completionEventKey = notificationEventKey({
++          state: completion,
++          thread: Option.isSome(thread) ? thread.value : threadShell,
++          subagentWait: null,
++        });
++        yield* publishCurrentState({
+           projectId: unsettled.projectId,
+           state: completion,
+           reason: unsettled.reason,
+-        }).pipe(withRelayClientTracing);
++          eventKey: completionEventKey,
++        });
+         heldCompletions.delete(threadId);
+         publishedWaitByThread.delete(threadId);
+         publishConfirmDeadlines.set(threadId, nowMs + 5_000);
+@@ -902,11 +1083,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+         : projectedState;
+     // The relay may keep a result even if its answer is lost, so the next run still clears it.
+     if (isTerminalOrRemoved && state !== null) yield* setPendingRemoval(threadId, true);
+-    yield* publishState({
++    const eventKey =
++      state !== null
++        ? notificationEventKey({
++            state,
++            thread: Option.isSome(thread) ? thread.value : threadShell,
++            subagentWait: snapshot.subagentWait,
++          })
++        : null;
++    yield* publishCurrentState({
+       projectId: snapshot.projectId,
+       state,
+       reason: snapshot.reason,
+-    }).pipe(withRelayClientTracing);
++      eventKey,
++    });
+     if (state !== null && childWait !== null) {
+       childWait.child.alert = { requestId: childWait.requestId, updatedAt: state.updatedAt };
+     }
+@@ -998,6 +1188,295 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+     return pending;
+   });
+ 
++  const readThreadNotificationSnapshot = Effect.fnUntraced(function* (threadId: ThreadId) {
++    const threadShell = yield* readAwarenessThread(threadId);
++    if (threadShell === null) return null;
++    const now = yield* DateTime.now;
++    const environmentId = yield* serverEnvironment.getEnvironmentId;
++    const archived = threadShell.archivedAt !== null;
++    const deleted = threadShell.deletedAt !== null;
++    const settled = threadShell.settledOverride === "settled";
++    const snoozed = isSnoozed(threadShell, now.epochMilliseconds);
++    const project = yield* projects.getById(threadShell.projectId);
++    const pendingSubagentRequest = yield* currentSubagentRequestFor(threadId);
++    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
++      environmentId,
++      thread: archived || deleted ? Option.none<AgentAwarenessThread>() : Option.some(threadShell),
++      project,
++      pendingSubagentRequest,
++    });
++    const state = snapshot.state;
++    return {
++      state,
++      eventKey: notificationEventKey({
++        state,
++        thread: threadShell,
++        subagentWait: snapshot.subagentWait,
++      }),
++      lastVisitedAtMs:
++        threadShell.lastVisitedAt != null
++          ? DateTime.toEpochMillis(threadShell.lastVisitedAt)
++          : null,
++      latestRunCompletedAtMs:
++        threadShell.latestRunCompletedAt != null
++          ? DateTime.toEpochMillis(threadShell.latestRunCompletedAt)
++          : null,
++      archived,
++      deleted,
++      settled,
++      snoozed,
++    } satisfies NotificationThreadSnapshot;
++  });
++
++  const prepareScheduledRelay = Effect.fnUntraced(function* () {
++    const configExit = yield* Effect.exit(
++      Effect.all([readPublishAgentActivityEnabled, readRelayConfig], {
++        concurrency: "unbounded",
++      }),
++    );
++    if (Exit.isFailure(configExit)) {
++      yield* Effect.logWarning("scheduled notification skipped; relay credentials unavailable", {
++        scope: "notification-scheduler",
++        action: "relay-config-failed",
++        cause: Cause.pretty(configExit.cause),
++      });
++      return {
++        _tag: "retry" as const,
++        reason: "relay-credentials-unavailable",
++      };
++    }
++    const [publishEnabled, relayConfig] = configExit.value;
++    if (!publishEnabled) {
++      return { _tag: "dropped" as const, reason: "publishing-disabled" };
++    }
++    if (!relayConfig) {
++      return { _tag: "dropped" as const, reason: "relay-unlinked" };
++    }
++    if (relayConfig.environmentCredential === rejectedEnvironmentCredential) {
++      return { _tag: "dropped" as const, reason: "relay-rejected" };
++    }
++    const clientExit = yield* Effect.exit(
++      makeRelayClient(relayConfig).pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
++    );
++    if (Exit.isFailure(clientExit)) {
++      yield* Effect.logWarning("scheduled notification skipped; relay client unavailable", {
++        scope: "notification-scheduler",
++        action: "relay-client-failed",
++        cause: Cause.pretty(clientExit.cause),
++      });
++      return { _tag: "retry" as const, reason: "relay-client-unavailable" };
++    }
++    return {
++      _tag: "ready" as const,
++      relayConfig,
++      relayClient: clientExit.value,
++    };
++  });
++
++  const ensureSuppressedPublished: NotificationScheduler.NotificationSchedulerDeps["ensureSuppressedPublished"] =
++    Effect.fnUntraced(function* (input) {
++      const prepared = yield* prepareScheduledRelay();
++      if (prepared._tag === "dropped") {
++        return { _tag: "dropped", reason: prepared.reason } satisfies NotificationPublishOutcome;
++      }
++      if (prepared._tag === "retry") {
++        return { _tag: "retry", reason: prepared.reason } satisfies NotificationPublishOutcome;
++      }
++      const jti = yield* random.uuidV4();
++      const proofExit = yield* Effect.exit(
++        makePublishProof({
++          relayIssuer: prepared.relayConfig.issuer,
++          environmentId: input.environmentId,
++          threadId: input.threadId,
++          state: input.state,
++          alertMode: "suppress",
++          jti,
++        }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey)),
++      );
++      if (Exit.isFailure(proofExit)) {
++        yield* Effect.logWarning("scheduled notification proof failed", {
++          scope: "notification-scheduler",
++          action: "proof-failed",
++          threadId: input.threadId,
++          cause: Cause.pretty(proofExit.cause),
++        });
++        return { _tag: "retry", reason: "proof-failed" } satisfies NotificationPublishOutcome;
++      }
++      const publishExit = yield* Effect.exit(
++        publishStateToRelay({
++          relayIssuer: prepared.relayConfig.issuer,
++          relayClient: prepared.relayClient,
++          environmentId: input.environmentId as EnvironmentId,
++          threadId: input.threadId,
++          projectId: null,
++          state: input.state,
++          reason: "scheduled-alert-publish-check",
++          alertMode: "suppress",
++        }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
++      );
++      if (Exit.isFailure(publishExit)) {
++        yield* Effect.logWarning("scheduled notification suppressed publish failed", {
++          scope: "notification-scheduler",
++          action: "suppressed-publish-failed",
++          threadId: input.threadId,
++          cause: Cause.pretty(publishExit.cause),
++        });
++        return {
++          _tag: "retry",
++          reason: "suppressed-publish-failed",
++        } satisfies NotificationPublishOutcome;
++      }
++      const response = publishExit.value;
++      const supports = response.capabilities?.alertScheduling === true;
++      publishedRelaySupportsAlertScheduling = supports;
++      if (!supports) {
++        yield* Effect.logWarning(
++          "relay does not support scheduled notifications; falling back to immediate alerts",
++          {
++            environmentId: input.environmentId,
++            threadId: input.threadId,
++            statePhase: input.state.phase,
++            reason: "suppressed-publish-check",
++          },
++        );
++        return { _tag: "unsupported" } satisfies NotificationPublishOutcome;
++      }
++      return { _tag: "supported" } satisfies NotificationPublishOutcome;
++    });
++
++  const deliverScheduledAlert: NotificationScheduler.NotificationSchedulerDeps["deliverAlert"] =
++    Effect.fnUntraced(function* (input) {
++      const prepared = yield* prepareScheduledRelay();
++      if (prepared._tag === "dropped") {
++        return { _tag: "dropped", reason: prepared.reason } satisfies NotificationDeliveryOutcome;
++      }
++      if (prepared._tag === "retry") {
++        return { _tag: "retry", reason: prepared.reason } satisfies NotificationDeliveryOutcome;
++      }
++      const jti = yield* random.uuidV4();
++      const proofExit = yield* Effect.exit(
++        makeAlertProof({
++          relayIssuer: prepared.relayConfig.issuer,
++          environmentId: input.record.environmentId,
++          threadId: input.record.threadId,
++          state: input.record.state,
++          alertId: input.alertId,
++          jti,
++        }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey)),
++      );
++      if (Exit.isFailure(proofExit)) {
++        yield* Effect.logWarning("scheduled notification proof failed", {
++          scope: "notification-scheduler",
++          action: "proof-failed",
++          threadId: input.record.threadId,
++          cause: Cause.pretty(proofExit.cause),
++        });
++        return { _tag: "retry", reason: "proof-failed" } satisfies NotificationDeliveryOutcome;
++      }
++      const requestExit = yield* Effect.exit(
++        prepared.relayClient.server
++          .publishAgentActivityAlert({
++            params: {
++              environmentId: input.record.environmentId as EnvironmentId,
++              threadId: input.record.threadId,
++            },
++            payload: {
++              state: input.record.state,
++              alertId: input.alertId,
++              proof: proofExit.value,
++            },
++          })
++          .pipe(
++            Effect.provideService(HttpClient.HttpClient, httpClient),
++            Effect.timeout("10 seconds"),
++            withRelayClientTracing,
++          ),
++      );
++      if (Exit.isFailure(requestExit)) {
++        const error = Cause.findErrorOption(requestExit.cause);
++        if (
++          Option.isSome(error) &&
++          isRelayAuthInvalidError(error.value) &&
++          error.value.reason === "not_authorized"
++        ) {
++          rejectedEnvironmentCredential = prepared.relayConfig.environmentCredential;
++          yield* Effect.logWarning(
++            "T3 Connect rejected this environment's link; scheduled notification delivery stopped until relinked",
++            {
++              scope: "notification-scheduler",
++              action: "relay-rejected",
++              threadId: input.record.threadId,
++              phase: input.record.phase,
++            },
++          );
++          return {
++            _tag: "dropped",
++            reason: "relay-rejected",
++          } satisfies NotificationDeliveryOutcome;
++        }
++        const retryAfterMs =
++          Option.isSome(error) && isRelayPublishRateLimitedError(error.value)
++            ? error.value.retryAfterSeconds * 1_000
++            : undefined;
++        yield* Effect.logWarning("scheduled notification relay request failed", {
++          scope: "notification-scheduler",
++          action: "delivery-failed",
++          threadId: input.record.threadId,
++          phase: input.record.phase,
++          alertId: input.alertId,
++          attempts: input.record.attempts + 1,
++          cause: Cause.pretty(requestExit.cause),
++        });
++        return {
++          _tag: "retry",
++          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
++          reason: "relay-request-failed",
++        } satisfies NotificationDeliveryOutcome;
++      }
++      const response = requestExit.value;
++      yield* Effect.logInfo("scheduled agent activity alert completed", {
++        environmentId: input.record.environmentId,
++        threadId: input.record.threadId,
++        alertId: input.alertId,
++        ok: response.ok,
++        deliveries: deliveryStats(response.deliveries),
++      });
++      return response.ok
++        ? ({ _tag: "delivered" } satisfies NotificationDeliveryOutcome)
++        : ({
++            _tag: "retry",
++            reason: "relay-response-failed",
++          } satisfies NotificationDeliveryOutcome);
++    });
++
++  if (scheduleStore !== undefined) {
++    scheduler = yield* NotificationScheduler.make({
++      store: scheduleStore,
++      readThreadState: (threadId) =>
++        readThreadNotificationSnapshot(threadId).pipe(
++          Effect.mapError(
++            (cause) =>
++              new NotificationScheduler.NotificationSchedulerDependencyError({
++                operation: "readThreadState",
++                cause,
++              }),
++          ),
++        ),
++      ...(schedulerPresence === undefined ? {} : { presence: schedulerPresence }),
++      domainEvents: threads.streamDomainEvents.pipe(
++        Stream.mapError(
++          (cause) =>
++            new NotificationScheduler.NotificationSchedulerDependencyError({
++              operation: "domainEvents",
++              cause,
++            }),
++        ),
++      ),
++      ensureSuppressedPublished,
++      deliverAlert: deliverScheduledAlert,
++    });
++  }
++
+   const processThreadPublish = Effect.fnUntraced(function* (threadId: ThreadId) {
+     const generation = linkGeneration;
+     const retry = publishRetries.get(threadId);
+@@ -1212,6 +1691,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+           });
+           break;
+       }
++      if (scheduler !== undefined) yield* scheduler.start();
+       yield* forkParked(
+         Effect.sleep("1 second").pipe(
+           Effect.andThen(publishActiveThreadsWhenConfigured(startupState !== "enabled")),
+@@ -1260,7 +1740,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+ 
+   return AgentAwarenessRelay.of({
+     publishThread,
+-    drain: catchUpIdle.await.pipe(Effect.andThen(worker.drain)),
++    drain: catchUpIdle.await.pipe(
++      Effect.andThen(worker.drain),
++      Effect.andThen(scheduler === undefined ? Effect.void : scheduler.drain),
++    ),
+     requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
+       return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);
+     }),
+diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
+index b58057222..33ac6acae 100644
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -155,6 +155,7 @@ import * as Keybindings from "./keybindings.ts";
+ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+ import * as ServerOwnership from "./serverOwnership.ts";
+ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
++import * as NotificationScheduleStore from "./notifications/NotificationScheduleStore.ts";
+ import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
+ import * as ServerSettings from "./serverSettings.ts";
+ import * as ManagedLimits from "./policy/managedLimits.ts";
+@@ -486,7 +487,9 @@ const layerPlatformServices = DocumentText.layer.pipe(
+   ),
+ );
+ 
+-const layerPersistence = Layer.empty.pipe(Layer.provideMerge(SqlitePersistence.layerConfig));
++const layerPersistence = NotificationScheduleStore.layer.pipe(
++  Layer.provideMerge(SqlitePersistence.layerConfig),
++);
+ 
+ const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
+ 
+diff --git a/apps/web/src/lib/backgroundActivityReporter.ts b/apps/web/src/lib/backgroundActivityReporter.ts
+index 8c58b2f7f..83a0a624c 100644
+--- a/apps/web/src/lib/backgroundActivityReporter.ts
++++ b/apps/web/src/lib/backgroundActivityReporter.ts
+@@ -5,7 +5,8 @@ import {
+   type EnvironmentRpcSubscriptionObservation,
+ } from "@t3tools/client-runtime/rpc";
+ import type { BackgroundScope, ClientActivityReportInput } from "@t3tools/contracts/background";
+-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
+ import * as Clock from "effect/Clock";
+ import * as DateTime from "effect/DateTime";
+@@ -172,6 +173,12 @@ function scopeForSubscription(
+   if (observation.method === WS_METHODS.subscribeResourceTelemetry) {
+     return { type: "diagnostics" };
+   }
++  if (observation.method === ORCHESTRATION_V2_WS_METHODS.subscribeThread) {
++    const input = observation.input as { readonly threadId?: unknown };
++    return typeof input.threadId === "string"
++      ? { type: "thread", threadId: ThreadId.make(input.threadId) }
++      : null;
++  }
+   if (observation.method !== WS_METHODS.subscribeVcsStatus) {
+     return null;
+   }
+diff --git a/infra/relay/src/agentActivity/AgentActivityPublisher.ts b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
+index 7e6a8cb47..19ae44dc5 100644
+--- a/infra/relay/src/agentActivity/AgentActivityPublisher.ts
++++ b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
+@@ -69,6 +69,14 @@ export class AgentActivityPublisher extends Context.Service<
+       readonly threadId: string;
+       readonly state: RelayAgentActivityState | null;
+       readonly proofJti: string;
++      readonly alertMode?: "suppress";
++    }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
++    readonly publishAlert: (input: {
++      readonly environmentId: string;
++      readonly environmentPublicKey: string;
++      readonly threadId: string;
++      readonly state: RelayAgentActivityState;
++      readonly alertId: string;
+     }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
+     readonly replayForLiveActivityRegistration: (input: {
+       readonly userId: string;
+@@ -92,6 +100,8 @@ const make = Effect.gen(function* () {
+     readonly targets: ReadonlyArray<LiveActivities.TargetRow>;
+     readonly state: RelayAgentActivityState | null;
+     readonly nowMs: number;
++    readonly alertMode?: "suppress" | "force";
++    readonly alertId?: string;
+   }) {
+     const { targets } = input;
+     // Only iOS targets with a running Live Activity read the aggregate, and few users have one,
+@@ -109,13 +119,20 @@ const make = Effect.gen(function* () {
+       targets,
+       Effect.fnUntraced(function* (target) {
+         if (target.platform === "android") {
+-          return yield* fcmDeliveries.enqueue({ target, state: input.state });
++          return yield* fcmDeliveries.enqueue({
++            target,
++            state: input.state,
++            ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
++            ...(input.alertId === undefined ? {} : { alertId: input.alertId }),
++          });
+         }
+         return yield* apnsDeliveries.sendForTarget({
+           target,
+           aggregate: liveActivityAggregate,
+           state: input.deliveryUser.notificationsEnabled ? input.state : null,
+           nowMs: input.nowMs,
++          ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
++          ...(input.alertId === undefined ? {} : { alertId: input.alertId }),
+         });
+       }),
+       { concurrency: 4 },
+@@ -238,6 +255,71 @@ const make = Effect.gen(function* () {
+             targets,
+             state: input.state,
+             nowMs: now.epochMilliseconds,
++            ...(input.alertMode === undefined ? {} : { alertMode: input.alertMode }),
++          }),
++        { concurrency: 4 },
++      );
++      const deliveries = deliveriesByUser.flat();
++      return {
++        ok: true,
++        deliveries: deliveries.filter(
++          (delivery): delivery is RelayDeliveryResult => delivery !== null,
++        ),
++        capabilities: { alertScheduling: true },
++      };
++    }),
++    publishAlert: Effect.fn("relay.agent_activity_publisher.publish_alert")(function* (input) {
++      yield* Effect.annotateCurrentSpan({
++        "relay.environment_id": input.environmentId,
++        "relay.thread_id": input.threadId,
++        "relay.agent_activity.phase": input.state.phase,
++        "relay.alert.id": input.alertId,
++      });
++      if (
++        input.state.environmentId !== input.environmentId ||
++        input.state.threadId !== input.threadId ||
++        (!isTerminalPhase(input.state) &&
++          input.state.phase !== "waiting_for_approval" &&
++          input.state.phase !== "waiting_for_input")
++      ) {
++        return { ok: true, deliveries: [], capabilities: { alertScheduling: true } };
++      }
++      const deliveryTargets = yield* liveActivities.listDeliveryTargetsForEnvironment({
++        environmentId: input.environmentId,
++        environmentPublicKey: input.environmentPublicKey,
++      });
++      const now = yield* DateTime.now;
++      const deliveriesByUser = yield* Effect.forEach(
++        deliveryTargets,
++        ({ deliveryUser, targets }) =>
++          Effect.gen(function* () {
++            const current = yield* rows.getForUserThread({
++              userId: deliveryUser.userId,
++              environmentId: input.environmentId,
++              threadId: input.threadId,
++            });
++            if (
++              current === null ||
++              current.phase !== input.state.phase ||
++              current.updatedAt !== input.state.updatedAt
++            ) {
++              yield* Effect.logInfo("relay scheduled alert skipped; activity row is stale", {
++                environmentId: input.environmentId,
++                threadId: input.threadId,
++                alertId: input.alertId,
++                phase: input.state.phase,
++                currentPhase: current?.phase ?? null,
++              });
++              return [];
++            }
++            return yield* publishForDeliveryUser({
++              deliveryUser,
++              targets,
++              state: deliveryUser.notificationsEnabled ? input.state : null,
++              nowMs: now.epochMilliseconds,
++              alertMode: "force",
++              alertId: input.alertId,
++            });
+           }),
+         { concurrency: 4 },
+       );
+@@ -247,6 +329,7 @@ const make = Effect.gen(function* () {
+         deliveries: deliveries.filter(
+           (delivery): delivery is RelayDeliveryResult => delivery !== null,
+         ),
++        capabilities: { alertScheduling: true },
+       };
+     }),
+   });
+diff --git a/infra/relay/src/agentActivity/ApnsDeliveries.ts b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+index c44bd960c..355672e3b 100644
+--- a/infra/relay/src/agentActivity/ApnsDeliveries.ts
++++ b/infra/relay/src/agentActivity/ApnsDeliveries.ts
+@@ -1,6 +1,7 @@
+ import type {
+   RelayAgentActivityAggregateState,
+   RelayAgentActivityState,
++  RelayAgentAwarenessPhase,
+   RelayAgentAwarenessPreferences,
+   RelayDeliveryKind,
+   RelayDeliveryResult,
+@@ -54,6 +55,7 @@ import {
+   alertForTerminalAggregate,
+   rowPhasesChanged,
+   shouldAlertForActivity,
++  shouldForceAlertForActivity,
+ } from "./agentActivityAlerts.ts";
+ const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
+ const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
+@@ -207,6 +209,20 @@ function notificationForState(input: {
+   return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+ }
+ 
++function forcedNotificationForState(input: {
++  readonly target: LiveActivities.TargetRow;
++  readonly state?: RelayAgentActivityState | null;
++  readonly nowMs: number;
++}): ApnsNotificationPayload | null {
++  const state = input.state;
++  if (!input.target.push_token || !state || isExpiredAgentActivityState(state, input.nowMs)) {
++    return null;
++  }
++  const preferences = parsePreferences(input.target.preferences_json);
++  if (!shouldForceAlertForActivity({ ...state, preferences })) return null;
++  return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
++}
++
+ // Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
+ function chooseLiveActivityDelivery(input: {
+   readonly target: LiveActivities.TargetRow;
+@@ -214,6 +230,7 @@ function chooseLiveActivityDelivery(input: {
+   readonly state?: RelayAgentActivityState | null;
+   readonly nowMs: number;
+   readonly replay?: boolean;
++  readonly suppressAlert?: boolean;
+ }): ChosenLiveActivityDelivery | "suppressed" | null {
+   const preferences = parsePreferences(input.target.preferences_json);
+   if (preferences?.liveActivitiesEnabled === false) {
+@@ -260,29 +277,30 @@ function chooseLiveActivityDelivery(input: {
+         kind: "live_activity_update",
+         token: input.target.activity_push_token,
+         aggregate: nextAggregate,
+-        alert: input.replay
+-          ? null
+-          : (alertForAttentionTransition({
+-              previousAggregate,
+-              nextAggregate,
+-              preferences,
+-            }) ??
+-            alertForNewlyTerminal({
+-              previousAggregate,
+-              nextAggregate,
+-              preferences,
+-              nowMs: input.nowMs,
+-              includeUnobserved: true,
+-            }) ??
+-            (previousAggregate === null && state
+-              ? alertForFirstResult({
+-                  nextAggregate,
+-                  preferences,
+-                  nowMs: input.nowMs,
+-                  isPublished: (row) =>
+-                    row.environmentId === state.environmentId && row.threadId === state.threadId,
+-                })
+-              : null)),
++        alert:
++          input.replay || input.suppressAlert
++            ? null
++            : (alertForAttentionTransition({
++                previousAggregate,
++                nextAggregate,
++                preferences,
++              }) ??
++              alertForNewlyTerminal({
++                previousAggregate,
++                nextAggregate,
++                preferences,
++                nowMs: input.nowMs,
++                includeUnobserved: true,
++              }) ??
++              (previousAggregate === null && state
++                ? alertForFirstResult({
++                    nextAggregate,
++                    preferences,
++                    nowMs: input.nowMs,
++                    isPublished: (row) =>
++                      row.environmentId === state.environmentId && row.threadId === state.threadId,
++                  })
++                : null)),
+       }
+     : "suppressed";
+ }
+@@ -293,14 +311,52 @@ function chooseDelivery(input: {
+   readonly state?: RelayAgentActivityState | null;
+   readonly nowMs: number;
+   readonly replay?: boolean;
++  readonly alertMode?: "suppress" | "force";
+ }): ChosenDelivery | null {
+-  const liveActivityDelivery = chooseLiveActivityDelivery(input);
++  if (input.alertMode === "force") {
++    const state = input.state;
++    if (!state) return null;
++    const preferences = parsePreferences(input.target.preferences_json);
++    if (!shouldForceAlertForActivity({ ...state, preferences })) return null;
++    if (
++      preferences?.liveActivitiesEnabled !== false &&
++      input.target.activity_push_token &&
++      input.aggregate !== null
++    ) {
++      const notification = notificationForActivity({
++        ...state,
++        status: statusForPhase(state.phase),
++      });
++      return {
++        kind: "live_activity_update",
++        token: input.target.activity_push_token,
++        aggregate: input.aggregate,
++        alert: { title: notification.title, body: notification.body },
++      };
++    }
++    const notification = forcedNotificationForState(input);
++    return notification && input.target.push_token
++      ? {
++          kind: "push_notification",
++          token: input.target.push_token,
++          notification,
++        }
++      : null;
++  }
++  const suppressAlert = input.alertMode === "suppress";
++  const liveActivityDelivery = chooseLiveActivityDelivery({
++    ...input,
++    ...(suppressAlert ? { suppressAlert: true } : {}),
++  });
+   if (liveActivityDelivery === "suppressed") {
+     return null;
+   }
+   if (liveActivityDelivery) {
+     return liveActivityDelivery;
+   }
++  if (suppressAlert) {
++    return null;
++  }
+   const notification = input.replay ? null : notificationForState(input);
+   return notification && input.target.push_token
+     ? {
+@@ -410,6 +466,13 @@ interface LiveActivityDeliveryTarget {
+   readonly aps_environment?: "sandbox" | "production" | null;
+ }
+ 
++function scheduledAlertJobId(
++  alertId: string,
++  target: Pick<LiveActivityDeliveryTarget, "user_id" | "device_id">,
++) {
++  return `scheduled-alert:${alertId}:${target.user_id}:${target.device_id}`;
++}
++
+ // Bundle ids and APS environments vary by build; route per device to avoid DeviceTokenNotForTopic/BadDeviceToken.
+ function credentialsForTarget(
+   credentials: RelayConfiguration.ApnsCredentials,
+@@ -439,6 +502,8 @@ interface SendLiveActivityDeliveryInputBase {
+   readonly target: LiveActivityDeliveryTarget;
+   readonly token: string;
+   readonly sourceJobId: string;
++  readonly forceAlert?: boolean | undefined;
++  readonly forceAlertPhase?: RelayAgentAwarenessPhase | undefined;
+ }
+ 
+ export type SendLiveActivityDeliveryInput =
+@@ -499,6 +564,8 @@ export class ApnsDeliveries extends Context.Service<
+       readonly state?: RelayAgentActivityState | null;
+       readonly nowMs: number;
+       readonly replay?: boolean;
++      readonly alertMode?: "suppress" | "force";
++      readonly alertId?: string;
+     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
+     readonly sendLiveActivity: (
+       input: SendLiveActivityDeliveryInput,
+@@ -514,6 +581,7 @@ export class ApnsDeliveries extends Context.Service<
+       readonly token: string;
+       readonly sourceJobId: string;
+       readonly notification: ApnsNotificationPayload;
++      readonly forceAlert?: boolean;
+     }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
+   }
+ >()("t3code-relay/agentActivity/ApnsDeliveries") {}
+@@ -709,7 +777,20 @@ const make = Effect.gen(function* () {
+       return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
+     }
+     deliveryTarget = currentTarget;
+-    if (alert) {
++    if (input.forceAlert === true) {
++      const preferences = parsePreferences(currentTarget.preferences_json);
++      if (
++        !alert ||
++        input.forceAlertPhase === undefined ||
++        !shouldForceAlertForActivity({ phase: input.forceAlertPhase, preferences })
++      ) {
++        yield* attempts.completeSourceJob({
++          sourceJobId: input.sourceJobId,
++          apnsReason: "Notification is disabled or no longer allowed.",
++        });
++        return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
++      }
++    } else if (alert) {
+       const queuedAlert = alert;
+       const preferences = parsePreferences(currentTarget.preferences_json);
+       const previousAggregate = parseAggregate(currentTarget.last_aggregate_json);
+@@ -899,15 +980,18 @@ const make = Effect.gen(function* () {
+     deliveryTarget = currentTarget;
+     const preferences = parsePreferences(currentTarget.preferences_json);
+     const alertAllowed =
+-      notification.phase !== undefined && notification.updatedAt !== undefined
+-        ? shouldAlertForActivity({
+-            ...notification,
+-            phase: notification.phase,
+-            updatedAt: notification.updatedAt,
+-            preferences,
+-            nowMs: now.epochMilliseconds,
+-          })
+-        : preferences?.notificationsEnabled === true;
++      input.forceAlert === true
++        ? notification.phase !== undefined &&
++          shouldForceAlertForActivity({ phase: notification.phase, preferences })
++        : notification.phase !== undefined && notification.updatedAt !== undefined
++          ? shouldAlertForActivity({
++              ...notification,
++              phase: notification.phase,
++              updatedAt: notification.updatedAt,
++              preferences,
++              nowMs: now.epochMilliseconds,
++            })
++          : preferences?.notificationsEnabled === true;
+     if (!alertAllowed) {
+       yield* attempts.completeSourceJob({
+         sourceJobId: input.sourceJobId,
+@@ -998,6 +1082,8 @@ const make = Effect.gen(function* () {
+             kind: payload.kind,
+             aggregate: payload.aggregate,
+             alert: payload.alert ?? null,
++            forceAlert: payload.forceAlert === true,
++            forceAlertPhase: payload.forceAlertPhase,
+           });
+         case "live_activity_end":
+           return sendLiveActivity({
+@@ -1012,6 +1098,8 @@ const make = Effect.gen(function* () {
+             kind: payload.kind,
+             aggregate: payload.aggregate,
+             alert: payload.alert ?? null,
++            forceAlert: payload.forceAlert === true,
++            forceAlertPhase: payload.forceAlertPhase,
+           });
+         case "push_notification":
+           if (payload.notification === null) {
+@@ -1033,6 +1121,7 @@ const make = Effect.gen(function* () {
+             token: payload.target.token,
+             sourceJobId: payload.jobId,
+             notification: payload.notification,
++            forceAlert: payload.forceAlert === true,
+           });
+       }
+     }).pipe(withSpanAttributes({ "user.id": payload.target.userId }));
+@@ -1075,6 +1164,9 @@ const make = Effect.gen(function* () {
+       if (!delivery) {
+         return null;
+       }
++      const forceAlert = input.alertMode === "force";
++      const jobId =
++        forceAlert && input.alertId ? scheduledAlertJobId(input.alertId, input.target) : undefined;
+       if (delivery.kind === "push_notification") {
+         const result = yield* deliveryQueue.enqueuePushNotification({
+           userId: input.target.user_id,
+@@ -1083,21 +1175,25 @@ const make = Effect.gen(function* () {
+           bundleId: input.target.bundle_id,
+           apsEnvironment: input.target.aps_environment,
+           notification: delivery.notification,
++          ...(forceAlert ? { forceAlert: true } : {}),
++          ...(jobId === undefined ? {} : { jobId }),
+         });
+         return result;
+       }
+-      const notification = input.replay ? null : notificationForState(input);
++      const suppressAlert = input.alertMode === "suppress";
++      const notification = input.replay || suppressAlert ? null : notificationForState(input);
+       // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
+-      const alert = input.replay
+-        ? null
+-        : delivery.kind === "live_activity_end"
+-          ? notification && input.target.push_token
+-            ? null
+-            : alertForTerminalAggregate({
+-                aggregate: delivery.aggregate,
+-                preferences: parsePreferences(input.target.preferences_json),
+-              })
+-          : delivery.alert;
++      const alert =
++        input.replay || suppressAlert
++          ? null
++          : delivery.kind === "live_activity_end"
++            ? notification && input.target.push_token
++              ? null
++              : alertForTerminalAggregate({
++                  aggregate: delivery.aggregate,
++                  preferences: parsePreferences(input.target.preferences_json),
++                })
++            : delivery.alert;
+       const result = yield* deliveryQueue.enqueueLiveActivity({
+         userId: input.target.user_id,
+         deviceId: input.target.device_id,
+@@ -1107,8 +1203,16 @@ const make = Effect.gen(function* () {
+         apsEnvironment: input.target.aps_environment,
+         aggregate: delivery.aggregate,
+         alert,
++        ...(forceAlert ? { forceAlert: true } : {}),
++        ...(forceAlert && input.state ? { forceAlertPhase: input.state.phase } : {}),
++        ...(jobId === undefined ? {} : { jobId }),
+       });
+-      if (delivery.kind === "live_activity_end" && notification && input.target.push_token) {
++      if (
++        delivery.kind === "live_activity_end" &&
++        notification &&
++        input.target.push_token &&
++        !suppressAlert
++      ) {
+         yield* deliveryQueue.enqueuePushNotification({
+           userId: input.target.user_id,
+           deviceId: input.target.device_id,
+diff --git a/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts b/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
+index d16b123be..ea48e4108 100644
+--- a/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
++++ b/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
+@@ -64,6 +64,9 @@ export class ApnsDeliveryQueue extends Context.Service<
+       readonly apsEnvironment?: "sandbox" | "production" | null;
+       readonly aggregate: ApnsDeliveryJobPayload["aggregate"];
+       readonly alert?: ApnsDeliveryJobPayload["alert"];
++      readonly forceAlert?: boolean;
++      readonly forceAlertPhase?: ApnsDeliveryJobPayload["forceAlertPhase"];
++      readonly jobId?: string;
+     }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
+     readonly enqueuePushNotification: (input: {
+       readonly userId: string;
+@@ -72,6 +75,8 @@ export class ApnsDeliveryQueue extends Context.Service<
+       readonly bundleId?: string | null;
+       readonly apsEnvironment?: "sandbox" | "production" | null;
+       readonly notification: NonNullable<ApnsDeliveryJobPayload["notification"]>;
++      readonly forceAlert?: boolean;
++      readonly jobId?: string;
+     }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
+   }
+ >()("t3code-relay/agentActivity/ApnsDeliveryQueue") {}
+@@ -90,19 +95,21 @@ const make = Effect.gen(function* () {
+           "relay.delivery.kind": input.kind,
+         });
+         const now = yield* DateTime.now;
+-        const jobId = yield* random.uuidV4().pipe(
+-          Effect.mapError(
+-            (cause) =>
+-              new ApnsDeliveryQueueSendError({
+-                operation: "generate-job-id",
+-                jobId: null,
+-                kind: input.kind,
+-                userId: input.userId,
+-                deviceId: input.deviceId,
+-                cause,
+-              }),
+-          ),
+-        );
++        const jobId =
++          input.jobId ??
++          (yield* random.uuidV4().pipe(
++            Effect.mapError(
++              (cause) =>
++                new ApnsDeliveryQueueSendError({
++                  operation: "generate-job-id",
++                  jobId: null,
++                  kind: input.kind,
++                  userId: input.userId,
++                  deviceId: input.deviceId,
++                  cause,
++                }),
++            ),
++          ));
+         yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
+         const payload = makeApnsDeliveryJobPayload({
+           ...input,
+@@ -149,19 +156,21 @@ const make = Effect.gen(function* () {
+           "relay.thread_id": input.notification.threadId,
+         });
+         const now = yield* DateTime.now;
+-        const jobId = yield* random.uuidV4().pipe(
+-          Effect.mapError(
+-            (cause) =>
+-              new ApnsDeliveryQueueSendError({
+-                operation: "generate-job-id",
+-                jobId: null,
+-                kind: "push_notification",
+-                userId: input.userId,
+-                deviceId: input.deviceId,
+-                cause,
+-              }),
+-          ),
+-        );
++        const jobId =
++          input.jobId ??
++          (yield* random.uuidV4().pipe(
++            Effect.mapError(
++              (cause) =>
++                new ApnsDeliveryQueueSendError({
++                  operation: "generate-job-id",
++                  jobId: null,
++                  kind: "push_notification",
++                  userId: input.userId,
++                  deviceId: input.deviceId,
++                  cause,
++                }),
++            ),
++          ));
+         yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
+         const payload = makeApnsDeliveryJobPayload({
+           kind: "push_notification",
+@@ -172,6 +181,9 @@ const make = Effect.gen(function* () {
+           apsEnvironment: input.apsEnvironment,
+           aggregate: null,
+           notification: sanitizeApnsNotificationPayload(input.notification),
++          ...(input.forceAlert === true
++            ? { forceAlert: true, forceAlertPhase: input.notification.phase }
++            : {}),
+           jobId,
+           createdAt: DateTime.formatIso(now),
+           expiresAt: expiresAtForJob(now.epochMilliseconds),
+diff --git a/infra/relay/src/agentActivity/FcmDeliveries.ts b/infra/relay/src/agentActivity/FcmDeliveries.ts
+index f9d1f0a34..054511d19 100644
+--- a/infra/relay/src/agentActivity/FcmDeliveries.ts
++++ b/infra/relay/src/agentActivity/FcmDeliveries.ts
+@@ -30,6 +30,7 @@ import {
+   attentionTransitionRows,
+   terminalTransitionRows,
+   shouldAlertForActivity,
++  shouldForceAlertForActivity,
+ } from "./agentActivityAlerts.ts";
+ 
+ export const FcmDeliveryJob = Schema.Struct({
+@@ -39,6 +40,8 @@ export const FcmDeliveryJob = Schema.Struct({
+   state: Schema.NullOr(RelayAgentActivityState),
+   queuedAt: Schema.Number,
+   replay: Schema.optional(Schema.Boolean),
++  alertMode: Schema.optional(Schema.Literals(["suppress", "force"])),
++  alertId: Schema.optional(Schema.String),
+ });
+ export type FcmDeliveryJob = typeof FcmDeliveryJob.Type;
+ const decodePreferences = Schema.decodeUnknownOption(
+@@ -73,6 +76,24 @@ export function androidAlertForState(
+   };
+ }
+ 
++export function androidForceAlertForState(
++  state: RelayAgentActivityState,
++  preferences: RelayAgentAwarenessPreferences,
++  alertId?: string,
++) {
++  if (!shouldForceAlertForActivity({ phase: state.phase, preferences })) return null;
++  const notification = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
++  return {
++    alert_id:
++      alertId ??
++      JSON.stringify([state.environmentId, state.threadId, state.phase, state.updatedAt]),
++    alert_group: JSON.stringify([state.environmentId, state.threadId]),
++    alert_title: notification.title,
++    alert_body: notification.body,
++    alert_path: notification.deepLink,
++  };
++}
++
+ export function androidAlertForAggregate(input: {
+   readonly previousAggregate: Pick<RelayAgentActivityAggregateState, "activities">;
+   readonly nextAggregate: RelayAgentActivityAggregateState;
+@@ -137,6 +158,8 @@ export class FcmDeliveries extends Context.Service<
+       readonly target: LiveActivities.TargetRow;
+       readonly state: RelayAgentActivityState | null;
+       readonly replay?: boolean;
++      readonly alertMode?: "suppress" | "force";
++      readonly alertId?: string;
+     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
+     readonly process: (
+       job: FcmDeliveryJob,
+@@ -186,6 +209,8 @@ const make = Effect.gen(function* () {
+           token: input.target.push_token,
+           state: input.state,
+           ...(input.replay ? { replay: true } : {}),
++          ...(input.alertMode ? { alertMode: input.alertMode } : {}),
++          ...(input.alertId ? { alertId: input.alertId } : {}),
+           queuedAt: now.epochMilliseconds,
+         })
+         .pipe(Effect.mapError((cause) => new FcmDeliveryError({ operation: "enqueue", cause })));
+@@ -212,6 +237,8 @@ const make = Effect.gen(function* () {
+       if (!target) return;
+       const preferences = decodePreferences(target.preferences_json);
+       if (Option.isNone(preferences)) return;
++      const forceAlert = job.alertMode === "force";
++      if (forceAlert && (job.state === null || !preferences.value.notificationsEnabled)) return;
+ 
+       // Re-read at consumption to honor current links, tokens, preferences, and thread states.
+       const states = preferences.value.liveActivitiesEnabled
+@@ -229,18 +256,28 @@ const make = Effect.gen(function* () {
+         : target.last_live_activity_delivery_at && aggregate
+           ? { activities: [] }
+           : null;
++      const suppressAlert = job.alertMode === "suppress";
+       let alert: ReturnType<typeof androidAlertForState | typeof androidAlertForAggregate> = null;
+       // Deletions update the card but must not consume another thread's pending completion alert.
+       let acknowledgeAggregate = job.state !== null || job.replay === true || aggregate === null;
+-      if (job.state && preferences.value.notificationsEnabled) {
++      if (job.state && preferences.value.notificationsEnabled && !suppressAlert) {
+         const { environmentId, threadId } = job.state;
+         // Read after the list above, so a relink, removal or newer state since then stops the alert.
+         const state = yield* rows.getForUserThread({ userId: job.userId, environmentId, threadId });
+-        if (
++        if (forceAlert) {
++          if (
++            !state ||
++            state.phase !== job.state.phase ||
++            state.updatedAt !== job.state.updatedAt
++          ) {
++            return;
++          }
++        } else if (
+           !previousAggregate &&
+           (!state || state.phase !== job.state.phase || state.updatedAt !== job.state.updatedAt)
+-        )
++        ) {
+           return;
++        }
+         const links = yield* environmentLinks.listDeliveryPreferences({
+           userId: job.userId,
+           environmentIds: [
+@@ -254,7 +291,12 @@ const make = Effect.gen(function* () {
+         // Notification-only jobs must not acknowledge another environment's pending card transitions.
+         acknowledgeAggregate =
+           link?.liveActivitiesEnabled === true || !preferences.value.liveActivitiesEnabled;
+-        if (
++        if (forceAlert) {
++          if (!link?.notificationsEnabled || !state) return;
++          const forcedAlert = androidForceAlertForState(state, preferences.value, job.alertId);
++          if (!forcedAlert) return;
++          alert = forcedAlert;
++        } else if (
+           link?.liveActivitiesEnabled &&
+           preferences.value.liveActivitiesEnabled &&
+           previousAggregate &&
+diff --git a/infra/relay/src/agentActivity/agentActivityAlerts.ts b/infra/relay/src/agentActivity/agentActivityAlerts.ts
+index 74578413e..486f9d137 100644
+--- a/infra/relay/src/agentActivity/agentActivityAlerts.ts
++++ b/infra/relay/src/agentActivity/agentActivityAlerts.ts
+@@ -168,6 +168,16 @@ export function alertForTerminalAggregate(input: {
+   return alertAllowedForPhase(input.preferences, row.phase) ? alertForActivityRows([row]) : null;
+ }
+ 
++export function shouldForceAlertForActivity(input: {
++  readonly phase: RelayAgentActivityAggregateRow["phase"];
++  readonly preferences: RelayAgentAwarenessPreferences | null;
++}): boolean {
++  return (
++    input.preferences?.notificationsEnabled === true &&
++    alertAllowedForPhase(input.preferences, input.phase)
++  );
++}
++
+ export function shouldAlertForActivity(input: {
+   readonly phase: RelayAgentActivityAggregateRow["phase"];
+   readonly updatedAt: string;
+@@ -175,8 +185,7 @@ export function shouldAlertForActivity(input: {
+   readonly nowMs: number;
+ }): boolean {
+   return (
+-    input.preferences?.notificationsEnabled === true &&
+-    alertAllowedForPhase(input.preferences, input.phase) &&
++    shouldForceAlertForActivity(input) &&
+     ((input.phase !== "completed" && input.phase !== "failed") ||
+       isFreshTerminalNotification(input.updatedAt, input.nowMs))
+   );
+diff --git a/infra/relay/src/agentActivity/apnsDeliveryJobs.ts b/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
+index b732507a7..d3ce8012e 100644
+--- a/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
++++ b/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
+@@ -60,6 +60,8 @@ export const ApnsDeliveryJobPayload = Schema.Struct({
+   aggregate: Schema.NullOr(RelayAgentActivityAggregateState),
+   notification: Schema.NullOr(ApnsNotificationPayload),
+   alert: Schema.optional(Schema.NullOr(ApnsLiveActivityAlert)),
++  forceAlert: Schema.optional(Schema.Boolean),
++  forceAlertPhase: Schema.optional(RelayAgentAwarenessPhase),
+   createdAt: Schema.String,
+   expiresAt: Schema.String,
+ });
+@@ -235,6 +237,8 @@ export function makeApnsDeliveryJobPayload(input: {
+   readonly aggregate: ApnsDeliveryJobPayload["aggregate"];
+   readonly notification?: ApnsNotificationPayload | null;
+   readonly alert?: ApnsLiveActivityAlert | null | undefined;
++  readonly forceAlert?: boolean | undefined;
++  readonly forceAlertPhase?: RelayAgentAwarenessPhase | undefined;
+   readonly createdAt: string;
+   readonly expiresAt: string;
+   readonly jobId: string;
+@@ -254,6 +258,8 @@ export function makeApnsDeliveryJobPayload(input: {
+     notification: input.notification ?? null,
+     // Omit absent fields to preserve signatures from older relay builds.
+     ...(input.alert ? { alert: input.alert } : {}),
++    ...(input.forceAlert === true ? { forceAlert: true } : {}),
++    ...(input.forceAlertPhase ? { forceAlertPhase: input.forceAlertPhase } : {}),
+     createdAt: input.createdAt,
+     expiresAt: input.expiresAt,
+   };
+diff --git a/infra/relay/src/environments/EnvironmentPublishSignatures.ts b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
+index 068f3e978..05bae1db9 100644
+--- a/infra/relay/src/environments/EnvironmentPublishSignatures.ts
++++ b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
+@@ -1,11 +1,14 @@
+ import {
++  RelayAgentActivityAlertProofPayload,
+   RelayAgentActivityPublishProofPayload,
+   RelayAgentActivityPublishProofInvalidReason,
++  type RelayAgentActivityAlertRequest,
+   type RelayAgentActivityPublishRequest,
+ } from "@t3tools/contracts/relay";
+ import {
+   decodeRelayJwt,
+   normalizeRelayIssuer,
++  RELAY_ACTIVITY_ALERT_TYP,
+   RELAY_ACTIVITY_PUBLISH_TYP,
+   verifyRelayJwt,
+ } from "@t3tools/shared/relayJwt";
+@@ -61,6 +64,12 @@ export class EnvironmentPublishSignatures extends Context.Service<
+       readonly threadId: string;
+       readonly request: RelayAgentActivityPublishRequest;
+     }) => Effect.Effect<{ readonly jti: string }, EnvironmentPublishSignatureError>;
++    readonly verifyAlert: (input: {
++      readonly environmentId: string;
++      readonly environmentPublicKey: string;
++      readonly threadId: string;
++      readonly request: RelayAgentActivityAlertRequest;
++    }) => Effect.Effect<void, EnvironmentPublishSignatureError>;
+   }
+ >()("t3code-relay/environments/EnvironmentPublishSignatures") {}
+ 
+@@ -124,6 +133,7 @@ const make = Effect.gen(function* () {
+         proof.threadId !== input.threadId ||
+         proof.sub !== input.environmentId ||
+         proof.jti.length > MAX_PROOF_JTI_LENGTH ||
++        proof.alertMode !== input.request.alertMode ||
+         stableStringify(proof.state) !== stableStringify(input.request.state) ||
+         (input.request.state !== null &&
+           (input.request.state.environmentId !== input.environmentId ||
+@@ -138,6 +148,114 @@ const make = Effect.gen(function* () {
+       }
+       return { jti: proof.jti };
+     }),
++    verifyAlert: Effect.fn("relay.environment_publish_signatures.verify_alert")(function* (input) {
++      yield* Effect.annotateCurrentSpan({
++        "relay.environment_id": input.environmentId,
++        "relay.thread_id": input.threadId,
++      });
++      const now = yield* DateTime.now;
++      const decoded = yield* decodeRelayJwt(input.request.proof).pipe(
++        Effect.mapError(
++          (cause) =>
++            new EnvironmentPublishSignatureInvalid({
++              environmentId: input.environmentId,
++              threadId: input.threadId,
++              reason: "invalid_signature_or_payload",
++              stage: "decode_token",
++              cause,
++            }),
++        ),
++      );
++      if (
++        typeof decoded.exp === "number" &&
++        decoded.exp <= Math.floor(now.epochMilliseconds / 1_000)
++      ) {
++        return yield* new EnvironmentPublishSignatureExpired({
++          environmentId: input.environmentId,
++          threadId: input.threadId,
++          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(decoded.exp * 1_000)),
++        });
++      }
++      const proof = yield* verifyRelayJwt(RelayAgentActivityAlertProofPayload, {
++        publicKey: input.environmentPublicKey,
++        token: input.request.proof,
++        typ: RELAY_ACTIVITY_ALERT_TYP,
++        issuer: `t3-env:${input.environmentId}`,
++        audience: normalizeRelayIssuer(config.relayIssuer),
++      }).pipe(
++        Effect.provideService(Signature.Signature, signature),
++        Effect.mapError(
++          (cause) =>
++            new EnvironmentPublishSignatureInvalid({
++              environmentId: input.environmentId,
++              threadId: input.threadId,
++              reason: "invalid_signature_or_payload",
++              stage: "verify_proof",
++              cause,
++            }),
++        ),
++      );
++      if (
++        proof.environmentId !== input.environmentId ||
++        proof.threadId !== input.threadId ||
++        proof.sub !== input.environmentId ||
++        proof.alertId !== input.request.alertId ||
++        stableStringify(proof.state) !== stableStringify(input.request.state) ||
++        input.request.state.environmentId !== input.environmentId ||
++        input.request.state.threadId !== input.threadId
++      ) {
++        return yield* new EnvironmentPublishSignatureInvalid({
++          environmentId: input.environmentId,
++          threadId: input.threadId,
++          reason: "invalid_signature_or_payload",
++          stage: "validate_claims",
++        });
++      }
++      const expiresAt = DateTime.make(proof.exp * 1_000);
++      if (expiresAt._tag === "None") {
++        return yield* new EnvironmentPublishSignatureInvalid({
++          environmentId: input.environmentId,
++          threadId: input.threadId,
++          reason: "invalid_signature_or_payload",
++          stage: "validate_expiration",
++        });
++      }
++      const thumbprint = yield* crypto
++        .digest(
++          Digest.sha256,
++          environmentPublishReplayThumbprintData({
++            environmentId: input.environmentId,
++            environmentPublicKey: input.environmentPublicKey,
++          }),
++        )
++        .pipe(
++          Effect.map(formatEnvironmentPublishReplayThumbprint),
++          Effect.mapError(
++            (cause) =>
++              new EnvironmentPublishSignatureInvalid({
++                environmentId: input.environmentId,
++                threadId: input.threadId,
++                reason: "invalid_signature_or_payload",
++                stage: "generate_replay_thumbprint",
++                cause,
++              }),
++          ),
++        );
++      const consumedNonce = yield* proofReplay.consume({
++        thumbprint,
++        jti: proof.jti,
++        iat: proof.iat,
++        expiresAt: expiresAt.value,
++      });
++      if (!consumedNonce) {
++        return yield* new EnvironmentPublishSignatureInvalid({
++          environmentId: input.environmentId,
++          threadId: input.threadId,
++          reason: "replayed_nonce",
++          stage: "consume_nonce",
++        });
++      }
++    }),
+   });
+ });
+ 
+diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
+index 2aac47060..3587c8efc 100644
+--- a/infra/relay/src/http/Api.ts
++++ b/infra/relay/src/http/Api.ts
+@@ -1518,6 +1518,7 @@ export const layerServerApi = HttpApiBuilder.group(
+             threadId: params.threadId,
+             state: payload.state,
+             proofJti: proof.jti,
++            ...(payload.alertMode === undefined ? {} : { alertMode: payload.alertMode }),
+           });
+         },
+         mapErrorTags({
+@@ -1635,6 +1636,153 @@ export const layerServerApi = HttpApiBuilder.group(
+     );
+ 
+     return activityHandlers
++      .handle(
++        "publishAgentActivityAlert",
++        Effect.fn("relay.api.server.publishAgentActivityAlert")(
++          function* ({ params, payload }) {
++            const principal = yield* RelayEnvironmentPrincipal;
++            if (principal.environmentId !== params.environmentId) {
++              return yield* new HttpApiError.Unauthorized({});
++            }
++            if (!(yield* publishRateLimiter.allow(params.environmentId))) {
++              yield* HttpEffect.appendPreResponseHandler((_request, response) =>
++                Effect.succeed(
++                  HttpServerResponse.setHeader(
++                    response,
++                    "retry-after",
++                    String(AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.periodSeconds),
++                  ),
++                ),
++              );
++              return yield* new AgentActivityPublisher.AgentActivityPublishRateLimited({});
++            }
++            yield* publishSignatures.verifyAlert({
++              environmentId: params.environmentId,
++              environmentPublicKey: principal.environmentPublicKey,
++              threadId: params.threadId,
++              request: payload,
++            });
++            return yield* publisher.publishAlert({
++              environmentId: params.environmentId,
++              environmentPublicKey: principal.environmentPublicKey,
++              threadId: params.threadId,
++              state: payload.state,
++              alertId: payload.alertId,
++            });
++          },
++          mapErrorTags({
++            AgentActivityPublishRateLimited: (_error, traceId) =>
++              new RelayAgentActivityPublishRateLimitedError({
++                code: "agent_activity_publish_rate_limited",
++                retryAfterSeconds:
++                  AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.periodSeconds,
++                traceId,
++              }),
++            EnvironmentPublishSignatureExpired: (_error, traceId) =>
++              new RelayAgentActivityPublishProofExpiredError({
++                code: "agent_activity_publish_proof_expired",
++                traceId,
++              }),
++            EnvironmentPublishSignatureInvalid: (_error, traceId) =>
++              new RelayAgentActivityPublishProofInvalidError({
++                code: "agent_activity_publish_proof_invalid",
++                reason: "invalid_signature_or_payload",
++                traceId,
++              }),
++            DpopProofReplayPersistenceError: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "persistence_failed",
++                traceId,
++              }),
++            ApnsDeliveryJobQueuePayloadInvalid: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobLiveActivityAggregateMissing: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobLiveActivityNotificationUnexpected: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobPushNotificationMissing: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobPushNotificationAggregateUnexpected: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobCreatedAtInvalid: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobExpiresAtInvalid: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobTimeWindowInvalid: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobTimeWindowTooLong: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobSignatureInvalid: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobExpired: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryJobClaimInFlight: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "internal_error",
++                traceId,
++              }),
++            ApnsDeliveryQueueSendError: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "upstream_unavailable",
++                traceId,
++              }),
++            FcmDeliveryError: (_error, traceId) =>
++              new RelayInternalError({
++                code: "internal_error",
++                reason: "upstream_unavailable",
++                traceId,
++              }),
++          }),
++          mapRelayCommonApiErrors("not_authorized"),
++        ),
++      )
+       .handle(
+         "registerManagedEndpointRecovery",
+         Effect.fn("relay.api.server.registerManagedEndpointRecovery")(
+diff --git a/packages/contracts/src/relay.ts b/packages/contracts/src/relay.ts
+index ad0469f67..92871a2d9 100644
+--- a/packages/contracts/src/relay.ts
++++ b/packages/contracts/src/relay.ts
+@@ -276,11 +276,15 @@ export const RelayManagedEndpointRecoveryProofPayload = Schema.Union([
+ export type RelayManagedEndpointRecoveryProofPayload =
+   typeof RelayManagedEndpointRecoveryProofPayload.Type;
+ 
++export const RelayAgentActivityAlertMode = Schema.Literals(["suppress"]);
++export type RelayAgentActivityAlertMode = typeof RelayAgentActivityAlertMode.Type;
++
+ export const RelayAgentActivityPublishProofPayload = Schema.Struct({
+   ...RelaySignedJwtRegisteredClaims,
+   environmentId: EnvironmentId,
+   threadId: ThreadId,
+   state: Schema.NullOr(RelayAgentActivityState),
++  alertMode: Schema.optional(RelayAgentActivityAlertMode),
+ });
+ export type RelayAgentActivityPublishProofPayload =
+   typeof RelayAgentActivityPublishProofPayload.Type;
+@@ -292,9 +296,35 @@ export const RelayAgentActivityPublishRequest = Schema.Struct({
+   proof: TrimmedNonEmptyString.annotate({
+     description: "Environment-signed JWT covering this published activity state.",
+   }),
++  alertMode: Schema.optional(RelayAgentActivityAlertMode).annotate({
++    description:
++      "Store the state immediately without delivering its alert until a scheduled alert request.",
++  }),
+ }).annotate({ description: "Publishes a signed agent-awareness update from an environment." });
+ export type RelayAgentActivityPublishRequest = typeof RelayAgentActivityPublishRequest.Type;
+ 
++export const RelayAgentActivityAlertProofPayload = Schema.Struct({
++  ...RelaySignedJwtRegisteredClaims,
++  environmentId: EnvironmentId,
++  threadId: ThreadId,
++  state: RelayAgentActivityState,
++  alertId: TrimmedNonEmptyString,
++});
++export type RelayAgentActivityAlertProofPayload = typeof RelayAgentActivityAlertProofPayload.Type;
++
++export const RelayAgentActivityAlertRequest = Schema.Struct({
++  state: RelayAgentActivityState.annotate({
++    description: "The current agent-awareness state this alert is for.",
++  }),
++  alertId: TrimmedNonEmptyString.annotate({
++    description: "Stable identity for one notification event, shared across retries.",
++  }),
++  proof: TrimmedNonEmptyString.annotate({
++    description: "Environment-signed JWT covering this alert request.",
++  }),
++}).annotate({ description: "Delivers a scheduled agent-activity alert from an environment." });
++export type RelayAgentActivityAlertRequest = typeof RelayAgentActivityAlertRequest.Type;
++
+ export const RelayEnvironmentLinkScope = Schema.Literals([
+   "agent_activity_notifications",
+   "managed_tunnels",
+@@ -1073,9 +1103,15 @@ export const RelayT3ChatLinkRequestResponse = Schema.Struct({
+ });
+ export type RelayT3ChatLinkRequestResponse = typeof RelayT3ChatLinkRequestResponse.Type;
+ 
++export const RelayPublishCapabilities = Schema.Struct({
++  alertScheduling: Schema.Boolean,
++});
++export type RelayPublishCapabilities = typeof RelayPublishCapabilities.Type;
++
+ export const RelayPublishResponse = Schema.Struct({
+   ok: Schema.Boolean,
+   deliveries: Schema.Array(RelayDeliveryResult),
++  capabilities: Schema.optional(RelayPublishCapabilities),
+ });
+ export type RelayPublishResponse = typeof RelayPublishResponse.Type;
+ 
+@@ -1400,6 +1436,19 @@ const RelayServerGroup = HttpApiGroup.make("server")
+         error: RelayAgentActivityPublishErrors,
+       },
+     ).annotate(OpenApi.Summary, "Publish agent activity"),
++    HttpApiEndpoint.post(
++      "publishAgentActivityAlert",
++      "/v1/environments/:environmentId/threads/:threadId/agent-activity/alert",
++      {
++        params: Schema.Struct({
++          environmentId: EnvironmentId,
++          threadId: ThreadId,
++        }),
++        payload: RelayAgentActivityAlertRequest,
++        success: RelayPublishResponse,
++        error: RelayAgentActivityPublishErrors,
++      },
++    ).annotate(OpenApi.Summary, "Deliver a scheduled agent activity alert"),
+     HttpApiEndpoint.post(
+       "updateLinkPreferences",
+       "/v1/environments/:environmentId/link-preferences",
+diff --git a/packages/shared/src/relayJwt.ts b/packages/shared/src/relayJwt.ts
+index 1752754c7..daa421312 100644
+--- a/packages/shared/src/relayJwt.ts
++++ b/packages/shared/src/relayJwt.ts
+@@ -19,6 +19,7 @@ export const RELAY_HEALTH_REQUEST_TYP = "t3-cloud-health+jwt";
+ export const RELAY_MINT_RESPONSE_TYP = "t3-env-mint+jwt";
+ export const RELAY_HEALTH_RESPONSE_TYP = "t3-env-health+jwt";
+ export const RELAY_ACTIVITY_PUBLISH_TYP = "t3-env-activity+jwt";
++export const RELAY_ACTIVITY_ALERT_TYP = "t3-env-activity-alert+jwt";
+ export const RELAY_MANAGED_TUNNEL_RECOVERY_TYP = "t3-env-managed-tunnel-recovery+jwt";
+ export const RELAY_HOOK_DELIVERY_TYP = "t3-relay-hook-delivery+jwt";
+ export const RELAY_HOST_REQUEST_TYP = "t3-env-host-request+jwt";

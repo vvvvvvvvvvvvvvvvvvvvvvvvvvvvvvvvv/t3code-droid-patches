@@ -145,8 +145,9 @@ Update behavior:
   behavioral test files, `alwaysApply` for the distribution patch, and optional
   `fallbackFiles` variants selected by three-way applicability when upstream
   layouts differ across tracks.
-- `patches/*.patch` — independent Git patches against upstream `v0.1.16`
-  (`64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`).
+- `patches/*.patch` — independent Git patches against upstream `v0.1.18`
+  (`54edf6af83e72fefa86c2977afdd762b9075101c`), with optional `*.nightly.patch`
+  variants for the nightly layout.
 - `tests/upstream/` — behavioral regression tests copied into the upstream tree;
   `tests/upstream-focused.json` — upstream suites run after patching.
 - `scripts/prepare-upstream.mjs` — fetches the target tag and all patch base

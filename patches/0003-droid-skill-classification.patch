@@ -1,8 +1,8 @@
 diff --git a/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts b/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
-index be6f655a..54c099b4 100644
+index 8568d115c..495622200 100644
 --- a/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
 +++ b/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
-@@ -74,9 +74,11 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
+@@ -60,9 +60,11 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
      readonly publishAvailableCommands: (
        instanceId: ProviderInstanceId,
        commands: AcpRegistryAvailableCommands,
@@ -14,48 +14,46 @@ index be6f655a..54c099b4 100644
      ) => Effect.Effect<Option.Option<AcpRegistryAvailableCommands>>;
      readonly watchAvailableCommands: (
        instanceId: ProviderInstanceId,
-@@ -126,8 +128,15 @@ const make = Effect.gen(function* () {
+@@ -128,8 +130,15 @@ const make = Effect.gen(function* () {
    const foregroundStarts = yield* PubSub.unbounded<string>();
    const activeForegroundCounts = yield* Ref.make(new Map<string, number>());
-   const availableCommandsUpdates = yield* PubSub.unbounded<AvailableCommandsUpdate>();
+   // Each publish stores a new object, so a repeated advertisement still reaches the watchers.
 +  // `latest` feeds the picker; `bySession` lets each native session rewrite against its own catalog.
-   const availableCommandsByInstance = yield* Ref.make(
--    new Map<ProviderInstanceId, AcpRegistryAvailableCommands>(),
-+    new Map<
+   const availableCommands = yield* SubscriptionRef.make<
+-    ReadonlyMap<ProviderInstanceId, { readonly commands: AcpRegistryAvailableCommands }>
++    ReadonlyMap<
 +      ProviderInstanceId,
 +      {
 +        readonly latest: AcpRegistryAvailableCommands;
 +        readonly bySession: ReadonlyMap<string, AcpRegistryAvailableCommands>;
 +      }
-+    >(),
-   );
-   const liveConfigurationUpdates = yield* PubSub.unbounded<LiveConfigurationUpdate>();
-   const liveConfigurations = yield* Ref.make<LiveConfigurationState>({
-@@ -195,10 +204,12 @@ const make = Effect.gen(function* () {
-       });
++    >
+   >(new Map());
+   const liveConfigurations = yield* SubscriptionRef.make<LiveConfigurationState>({
+     nextRevision: 0,
+@@ -190,22 +199,28 @@ const make = Effect.gen(function* () {
+       SubscriptionRef.update(availableCommands, (current) => withoutEntry(current, instanceId));
  
    const publishAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["publishAvailableCommands"] =
 -    (instanceId, commands) =>
+-      SubscriptionRef.update(availableCommands, (current) =>
+-        new Map(current).set(instanceId, { commands }),
+-      );
 +    (instanceId, commands, sessionId) =>
-       Ref.update(availableCommandsByInstance, (current) => {
-         const next = new Map(current);
--        next.set(instanceId, commands);
++      SubscriptionRef.update(availableCommands, (current) => {
 +        const bySession = new Map(current.get(instanceId)?.bySession);
 +        if (sessionId !== undefined) bySession.set(sessionId, commands);
-+        next.set(instanceId, { latest: commands, bySession });
-         return next;
-       }).pipe(
-         Effect.andThen(
-@@ -211,9 +222,14 @@ const make = Effect.gen(function* () {
-       );
++        return new Map(current).set(instanceId, { latest: commands, bySession });
++      });
  
    const getAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["getAvailableCommands"] =
 -    Effect.fn("AcpRegistryRuntimeCoordinator.getAvailableCommands")(function* (instanceId) {
--      return Option.fromNullishOr((yield* Ref.get(availableCommandsByInstance)).get(instanceId));
+-      const entry = (yield* SubscriptionRef.get(availableCommands)).get(instanceId);
+-      return Option.fromNullishOr(entry?.commands);
 -    });
 +    Effect.fn("AcpRegistryRuntimeCoordinator.getAvailableCommands")(
 +      function* (instanceId, sessionId) {
-+        const entry = (yield* Ref.get(availableCommandsByInstance)).get(instanceId);
++        const entry = (yield* SubscriptionRef.get(availableCommands)).get(instanceId);
 +        return Option.fromNullishOr(
 +          sessionId === undefined ? entry?.latest : entry?.bySession.get(sessionId),
 +        );
@@ -64,11 +62,19 @@ index be6f655a..54c099b4 100644
  
    const watchAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["watchAvailableCommands"] =
      (instanceId, onUpdate) =>
+-      selectedChanges(availableCommands, (current) => current.get(instanceId)).pipe(
++      selectedChanges(availableCommands, (current) => current.get(instanceId)?.latest).pipe(
+         Stream.filter(Predicate.isNotUndefined),
+-        Stream.runForEach(({ commands }) => onUpdate(commands)),
++        Stream.runForEach((commands) => onUpdate(commands)),
+       );
+ 
+   const clearLiveConfiguration: AcpRegistryRuntimeCoordinator["Service"]["clearLiveConfiguration"] =
 diff --git a/packages/provider-acp-registry/src/server/adapter.ts b/packages/provider-acp-registry/src/server/adapter.ts
-index 656aa573..839445a2 100644
+index b020f8a75..8cfe81d10 100644
 --- a/packages/provider-acp-registry/src/server/adapter.ts
 +++ b/packages/provider-acp-registry/src/server/adapter.ts
-@@ -43,6 +43,7 @@ import {
+@@ -47,6 +47,7 @@ import {
    normalizeAcpRegistryCommands,
    normalizeAcpRegistryLiveConfiguration,
    normalizeAcpRegistryWebUrl,
@@ -76,7 +82,7 @@ index 656aa573..839445a2 100644
  } from "./probe.ts";
  import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
  import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
-@@ -350,10 +351,11 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
+@@ -361,10 +362,11 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
      ...(runtimeCoordinator === undefined
        ? {}
        : {
@@ -90,7 +96,7 @@ index 656aa573..839445a2 100644
              ),
            ...(isDevin
              ? {
-@@ -372,6 +374,20 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
+@@ -383,6 +385,20 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
                    ),
                }
              : {}),
@@ -112,10 +118,10 @@ index 656aa573..839445a2 100644
            ...(isCopilot
              ? {
 diff --git a/packages/provider-acp-registry/src/server/probe.ts b/packages/provider-acp-registry/src/server/probe.ts
-index fb88ca7d..53e5fd28 100644
+index 3033be201..e58b35d7a 100644
 --- a/packages/provider-acp-registry/src/server/probe.ts
 +++ b/packages/provider-acp-registry/src/server/probe.ts
-@@ -30,6 +30,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
+@@ -28,6 +28,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
  import type * as EffectAcpSchema from "effect-acp/compat";
  
  import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
@@ -123,7 +129,7 @@ index fb88ca7d..53e5fd28 100644
  import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
  import {
    findModelConfigOption,
-@@ -322,6 +323,52 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
+@@ -309,6 +310,52 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
    skills: [],
  });
  
@@ -176,7 +182,7 @@ index fb88ca7d..53e5fd28 100644
  function acpRegistryAdvertisesModelCatalog(
    configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
    modelState?: EffectAcpSchema.SessionModelState | null,
-@@ -335,7 +382,9 @@ function acpRegistryAdvertisesModelCatalog(
+@@ -322,7 +369,9 @@ function acpRegistryAdvertisesModelCatalog(
  
  export function normalizeAcpRegistryCommands(
    commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
@@ -186,7 +192,7 @@ index fb88ca7d..53e5fd28 100644
    const seen = new Set<string>();
    const slashCommands: Array<ServerProviderSlashCommand> = [];
    const skills: Array<ServerProviderSkill> = [];
-@@ -658,10 +707,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
+@@ -643,10 +692,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
        yield* runtime.handleSessionUpdate((notification) => {
          const update = notification.update;
          if (update.sessionUpdate === "available_commands_update") {
@@ -205,10 +211,10 @@ index fb88ca7d..53e5fd28 100644
          if (update.sessionUpdate === "config_option_update") {
            const hasAdvertisedModels = acpRegistryAdvertisesModelCatalog(update.configOptions);
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index 6305f73c..38c752c3 100644
+index 8e3b6d000..bac7028f3 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -9303,7 +9303,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+@@ -9156,7 +9156,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                    );
                    return updated;
                  });
@@ -225,8 +231,8 @@ index 6305f73c..38c752c3 100644
 +                );
                }
                if (
-                 notification.update.sessionUpdate === "config_option_update" ||
-@@ -11707,17 +11716,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
+                 notification.update.sessionUpdate === "config_option_update" &&
+@@ -11618,17 +11627,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
              ...(toolExposure === undefined ? {} : { toolExposure }),
            } satisfies T3AcpInstructionState;

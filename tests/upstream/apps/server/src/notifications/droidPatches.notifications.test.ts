@@ -1,13 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  type BackgroundPolicySnapshot,
-  EnvironmentId,
-  RpcClientId,
-  ThreadId,
-  type ClientActivityLease,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  BackgroundPolicySnapshot,
+  ClientActivityLease,
+} from "@t3tools/contracts/background";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -651,10 +648,10 @@ describe("notification scheduler", () => {
     }),
   );
 
-  it.effect("persists schedules through the SQLite store and registers migration 136", () =>
+  it.effect("persists schedules through the SQLite store and registers migration 192", () =>
     Effect.gen(function* () {
       assert.isTrue(
-        migrationManifest.some(([id, name]) => id === 136 && name === "NotificationSchedules"),
+        migrationManifest.some(([id, name]) => id === 192 && name === "NotificationSchedules"),
       );
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();

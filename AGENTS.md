@@ -10,7 +10,7 @@
 ## Repository model
 
 - This is not a T3 Code fork. It overlays server-side Factory Droid patches onto upstream `pingdotgg/t3code` Linux x64 releases and publishes them from `vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv/t3code-droid-patches`.
-- `patches/index.json` is the patch catalog and defines apply order, test files, `alwaysApply`, and base metadata. All patch files target upstream base `v0.1.16` (`64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff`); `scripts/prepare-upstream.mjs` fetches the target tag plus those base commits so `git apply --3way` works.
+- `patches/index.json` is the patch catalog and defines apply order, test files, `alwaysApply`, and base metadata. Patch files target upstream base `v0.1.18` (`54edf6af83e72fefa86c2977afdd762b9075101c`); `scripts/prepare-upstream.mjs` fetches the target tag plus those base commits so `git apply --3way` works.
 - `scripts/apply-and-test.mjs` copies `tests/upstream/` into the upstream checkout, runs each patch's behavioral tests on stock upstream, skips ordinary patches whose tests already pass there, applies patches with `git apply --3way`, then runs the behavioral and focused suites (`tests/upstream-focused.json`).
 - Patch `0006-droid-update-safety` is the distribution patch (`alwaysApply: true`). It keeps patched installs on the patch mirror/feed, verifies the packaged marker and release manifest, refuses stock T3 release URLs, and orders `+droid.<n>` revisions.
 - The root has no `package.json`; release/planning tooling in `scripts/` is dependency-free Node ESM. Upstream uses Vite+ and Node 26 in CI, not locally.

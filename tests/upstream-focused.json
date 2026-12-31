@@ -1,7 +1,7 @@
 [
   "apps/server/src/provider/AcpRegistryProbe.test.ts",
-  "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts",
-  "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+  "apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapter.test.ts",
+  "apps/server/src/orchestration-v2/Adapters/AcpAdapter.test.ts",
   "apps/server/src/cloud/pinnedRuntime.test.ts",
   "apps/server/src/cloud/selfUpdate.test.ts",
   "apps/server/src/cloud/bootService.test.ts",

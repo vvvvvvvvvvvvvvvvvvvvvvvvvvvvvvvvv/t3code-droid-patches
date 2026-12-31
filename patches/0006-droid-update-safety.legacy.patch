@@ -1,8 +1,8 @@
 diff --git a/apps/server/src/cli/update.ts b/apps/server/src/cli/update.ts
-index 37cb5096..5705e864 100644
+index 79a46c08a..809b44b3a 100644
 --- a/apps/server/src/cli/update.ts
 +++ b/apps/server/src/cli/update.ts
-@@ -48,6 +48,11 @@ import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
+@@ -54,6 +54,11 @@ import { runStagedServicePreflight } from "../cloud/servicePreflight.ts";
  import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
  import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
  import * as ProcessRunner from "../processRunner.ts";
@@ -13,8 +13,8 @@ index 37cb5096..5705e864 100644
 +} from "../cloud/droidDistribution.ts";
  import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
  import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
- import { hostShellWord } from "./invocation.ts";
-@@ -458,6 +463,23 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
+ import { followLauncherSymlinks, hostShellWord } from "./invocation.ts";
+@@ -477,6 +482,23 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
    const policy = yield* ManagedPolicy.ManagedPolicy;
    const mirror = managedUpdateMirror(policy.document);
    const githubToken = resolveGithubToken(input.githubToken, environment);
@@ -38,7 +38,7 @@ index 37cb5096..5705e864 100644
  
    const currentVersion = packageJson.version;
    const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
-@@ -484,9 +506,22 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
+@@ -503,9 +525,22 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
    const targetVersion = yield* (
      input.requestedVersion !== undefined
        ? Effect.succeed(input.requestedVersion)
@@ -64,7 +64,7 @@ index 37cb5096..5705e864 100644
    ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
    const targetChannel = cliReleaseChannelOf(targetVersion);
  
-@@ -589,8 +624,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
+@@ -608,8 +643,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
      }
    }
  
@@ -75,7 +75,7 @@ index 37cb5096..5705e864 100644
      baseDir: input.baseDir,
 diff --git a/apps/server/src/cloud/droidDistribution.ts b/apps/server/src/cloud/droidDistribution.ts
 new file mode 100644
-index 00000000..d9703907
+index 000000000..d9703907e
 --- /dev/null
 +++ b/apps/server/src/cloud/droidDistribution.ts
 @@ -0,0 +1,256 @@
@@ -336,10 +336,10 @@ index 00000000..d9703907
 +  left.patchRevision === right.patchRevision &&
 +  left.patchHash === right.patchHash;
 diff --git a/apps/server/src/cloud/pinnedRuntime.ts b/apps/server/src/cloud/pinnedRuntime.ts
-index e3a6e148..668aea4b 100644
+index 13a36c77c..0ae834ca9 100644
 --- a/apps/server/src/cloud/pinnedRuntime.ts
 +++ b/apps/server/src/cloud/pinnedRuntime.ts
-@@ -26,6 +26,14 @@ import {
+@@ -30,6 +30,14 @@ import {
  
  import * as HostProcess from "@t3tools/shared/HostProcess";
  import * as HttpObservability from "@t3tools/shared/httpObservability";
@@ -354,7 +354,7 @@ index e3a6e148..668aea4b 100644
  
  import * as ProcessRunner from "../processRunner.ts";
  import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
-@@ -554,6 +562,44 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
+@@ -561,6 +569,44 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
  });
  
  const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
@@ -399,7 +399,7 @@ index e3a6e148..668aea4b 100644
  
  /** Whether an install failed because the release source does not publish the version for this machine. */
  export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
-@@ -566,8 +612,33 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
+@@ -573,8 +619,33 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
  const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
    input: PinnedRuntimeInstallInput,
  ) {
@@ -435,7 +435,7 @@ index e3a6e148..668aea4b 100644
    const [versionDirExists, entryExists, sentinel] = yield* Effect.all([
      fs.exists(paths.versionDir),
      fs.exists(paths.entryPath),
-@@ -577,23 +648,51 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -584,20 +655,47 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
        (cause) => new PinnedRuntimeInstallError({ step: "checking the pinned runtime", cause }),
      ),
    );
@@ -488,6 +488,11 @@ index e3a6e148..668aea4b 100644
 -    yield* input.validate(paths);
 +    runtimeInput.onProgress?.({ stage: "cached" });
 +    yield* runtimeInput.validate(paths);
+     // A cached runtime can be older than the prune grace period. Renew it under the install
+     // lock so a queued prune cannot remove it before the launcher records the handoff.
+     const now = DateTime.toDateUtc(yield* DateTime.now);
+@@ -610,7 +708,8 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+       );
      return paths;
    }
 -  if (versionDirExists) {
@@ -496,7 +501,7 @@ index e3a6e148..668aea4b 100644
      yield* fs.remove(paths.versionDir, { recursive: true, force: true }).pipe(
        Effect.mapError(
          (cause) =>
-@@ -604,8 +703,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -621,8 +720,11 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
        ),
      );
    }
@@ -509,7 +514,7 @@ index e3a6e148..668aea4b 100644
    yield* fs.makeDirectory(versionsDir, { recursive: true }).pipe(
      Effect.mapError(
        (cause) =>
-@@ -617,7 +719,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -634,7 +736,7 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
    );
    // Downloads are buffered in memory and can take hours; staging only once they finish keeps a
    // staging directory's age a sign of abandonment for prunes in other processes.
@@ -518,7 +523,7 @@ index e3a6e148..668aea4b 100644
    const stagingDir = yield* fs
      .makeTempDirectory({
        directory: versionsDir,
-@@ -634,54 +736,99 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
+@@ -651,54 +753,99 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
      );
    const stagingPaths: PinnedRuntimePaths = {
      versionDir: stagingDir,
@@ -650,12 +655,12 @@ index e3a6e148..668aea4b 100644
      Effect.ensuring(fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore)),
    );
 diff --git a/apps/server/src/cloud/selfUpdate.ts b/apps/server/src/cloud/selfUpdate.ts
-index 1d1263b2..c6a0208a 100644
+index 3fc0080ca..798c8989a 100644
 --- a/apps/server/src/cloud/selfUpdate.ts
 +++ b/apps/server/src/cloud/selfUpdate.ts
-@@ -41,6 +41,10 @@ import {
-   prunePinnedRuntimes,
+@@ -48,6 +48,10 @@ import {
  } from "./pinnedRuntime.ts";
+ import { readAlwaysOn } from "./alwaysOn.ts";
  import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 +import {
 +  readCurrentDroidPatchMarkerState,
@@ -663,8 +668,8 @@ index 1d1263b2..c6a0208a 100644
 +} from "./droidDistribution.ts";
  import { runStagedServicePreflight } from "./servicePreflight.ts";
  import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
- import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
-@@ -145,9 +149,21 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
+ import {
+@@ -163,9 +167,21 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
    const arch = yield* HostProcess.Architecture;
    const httpClient = yield* HttpClient.HttpClient;
    const mirror = managedUpdateMirror(policy.document);
@@ -684,24 +689,24 @@ index 1d1263b2..c6a0208a 100644
 +  );
 +  const releaseBaseUrl = resolvedReleaseBaseUrl.baseUrl;
 +  const releaseBaseUrlRefusal = markerRefusal ?? resolvedReleaseBaseUrl.refusal;
-   const inFlight = yield* Ref.make(false);
+   const secrets = yield* ServerSecretStore.ServerSecretStore;
+   const installing = yield* Ref.make(false);
  
-   yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
-@@ -208,6 +224,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
+@@ -225,6 +241,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
      if (!isExactServiceVersion(targetVersion)) {
        return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
      }
 +    if (releaseBaseUrlRefusal !== undefined) {
 +      return yield* failWith(releaseBaseUrlRefusal);
 +    }
-     if (yield* Ref.getAndSet(inFlight, true)) {
-       return yield* failWith("A server update is already in progress.");
-     }
+     // The pinned runtime lock serializes preparation. A click can wait for staging, but only
+     // one request may hand off to the launcher.
+     const stageOnly = input.stageOnly === true;
 diff --git a/apps/server/src/cloud/serviceProtocol.ts b/apps/server/src/cloud/serviceProtocol.ts
-index 7fdf8004..d352d2f3 100644
+index 520888961..e2d5d01cc 100644
 --- a/apps/server/src/cloud/serviceProtocol.ts
 +++ b/apps/server/src/cloud/serviceProtocol.ts
-@@ -208,7 +208,7 @@ function decodeServiceUpdate(value: unknown): ServiceUpdateRecord | undefined {
+@@ -216,7 +216,7 @@ function decodeServiceUpdate(value: unknown): ServiceUpdateRecord | undefined {
  
  export function compareExactServiceVersions(left: string, right: string): number {
    const parse = (version: string) => {
@@ -710,7 +715,7 @@ index 7fdf8004..d352d2f3 100644
      const separator = withoutBuild.indexOf("-");
      const core = separator === -1 ? withoutBuild : withoutBuild.slice(0, separator);
      const prerelease = separator === -1 ? undefined : withoutBuild.slice(separator + 1);
-@@ -216,6 +216,7 @@ export function compareExactServiceVersions(left: string, right: string): number
+@@ -224,6 +224,7 @@ export function compareExactServiceVersions(left: string, right: string): number
      return {
        core: [BigInt(major), BigInt(minor), BigInt(patch)] as const,
        prerelease: prerelease?.split(".") ?? [],
@@ -718,7 +723,7 @@ index 7fdf8004..d352d2f3 100644
      };
    };
    const a = parse(left);
-@@ -226,21 +227,34 @@ export function compareExactServiceVersions(left: string, right: string): number
+@@ -234,21 +235,34 @@ export function compareExactServiceVersions(left: string, right: string): number
      if (x !== y) return x < y ? -1 : 1;
    }
    if (a.prerelease.length === 0 || b.prerelease.length === 0) {
@@ -768,11 +773,11 @@ index 7fdf8004..d352d2f3 100644
  
  function decodeServiceState(value: unknown): ServiceState | undefined {
 diff --git a/apps/server/vite.config.ts b/apps/server/vite.config.ts
-index 27abc526..1953705a 100644
+index 95d6e788e..799596e42 100644
 --- a/apps/server/vite.config.ts
 +++ b/apps/server/vite.config.ts
-@@ -151,6 +151,9 @@ export default mergeConfig(
-       define: {
+@@ -203,6 +203,9 @@ export default mergeConfig(
+         ),
          __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
          __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
 +        __T3CODE_DROID_PATCH_DISTRIBUTION__: JSON.stringify(
@@ -782,7 +787,7 @@ index 27abc526..1953705a 100644
          __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
            repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
 diff --git a/packages/shared/src/cliRelease.ts b/packages/shared/src/cliRelease.ts
-index 55d2bc76..2913faf9 100644
+index 8b7cf602b..67341d4c2 100644
 --- a/packages/shared/src/cliRelease.ts
 +++ b/packages/shared/src/cliRelease.ts
 @@ -86,7 +86,10 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [

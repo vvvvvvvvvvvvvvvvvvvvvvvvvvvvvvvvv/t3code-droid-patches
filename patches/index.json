@@ -10,8 +10,8 @@
     {
       "id": "0001-droid-background-continuation",
       "file": "patches/0001-droid-background-continuation.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "#33186",
         "#33194"
@@ -19,13 +19,16 @@
       "summary": "Continue Factory Droid when a background Task or Execute command finishes after end_turn.",
       "tests": [
         "apps/server/src/orchestration-v2/Adapters/droidPatches.continuation.test.ts"
+      ],
+      "fallbackFiles": [
+        "patches/0001-droid-background-continuation.nightly.patch"
       ]
     },
     {
       "id": "0002-droid-reasoning-effort-discovery",
       "file": "patches/0002-droid-reasoning-effort-discovery.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "#55694"
       ],
@@ -37,8 +40,8 @@
     {
       "id": "0003-droid-skill-classification",
       "file": "patches/0003-droid-skill-classification.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "#27108"
       ],
@@ -51,8 +54,8 @@
     {
       "id": "0004-droid-inline-html-artifacts",
       "file": "patches/0004-droid-inline-html-artifacts.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "#38551"
       ],
@@ -64,8 +67,8 @@
     {
       "id": "0005-droid-usage-telemetry",
       "file": "patches/0005-droid-usage-telemetry.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "#48268",
         "#32083"
@@ -79,8 +82,8 @@
     {
       "id": "0006-droid-update-safety",
       "file": "patches/0006-droid-update-safety.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "distribution"
       ],
@@ -97,8 +100,8 @@
     {
       "id": "0007-presence-aware-notifications",
       "file": "patches/0007-presence-aware-notifications.patch",
-      "baseTag": "v0.1.16",
-      "baseCommit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff",
+      "baseTag": "v0.1.18",
+      "baseCommit": "54edf6af83e72fefa86c2977afdd762b9075101c",
       "issues": [
         "notifications"
       ],
@@ -107,6 +110,9 @@
         "apps/server/src/notifications/droidPatches.notifications.test.ts",
         "apps/server/src/relay/droidPatches.notifications.test.ts",
         "apps/web/src/lib/droidPatches.notifications.test.ts"
+      ],
+      "fallbackFiles": [
+        "patches/0007-presence-aware-notifications.nightly.patch"
       ]
     }
   ]

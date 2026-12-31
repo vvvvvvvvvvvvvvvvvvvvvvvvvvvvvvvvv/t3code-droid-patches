@@ -1,8 +1,8 @@
 diff --git a/apps/server/src/background/BackgroundPolicy.ts b/apps/server/src/background/BackgroundPolicy.ts
-index e59b8df9..a2f2d8d2 100644
+index d51fa63bd..3b2f04025 100644
 --- a/apps/server/src/background/BackgroundPolicy.ts
 +++ b/apps/server/src/background/BackgroundPolicy.ts
-@@ -16,11 +16,31 @@ import * as DateTime from "effect/DateTime";
+@@ -15,11 +15,31 @@ import * as DateTime from "effect/DateTime";
  import * as Context from "effect/Context";
  import * as Effect from "effect/Effect";
  import * as Layer from "effect/Layer";
@@ -34,7 +34,7 @@ index e59b8df9..a2f2d8d2 100644
  export class BackgroundPolicy extends Context.Service<
    BackgroundPolicy,
    {
-@@ -197,6 +217,7 @@ function computeSnapshot(input: {
+@@ -196,6 +216,7 @@ function computeSnapshot(input: {
  export const make = Effect.fn("background.policy.make")(function* () {
    const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
    const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -42,7 +42,7 @@ index e59b8df9..a2f2d8d2 100644
    const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
  
    const backgroundActivitySettings = serverSettings.getSettings.pipe(
-@@ -235,21 +256,24 @@ export const make = Effect.fn("background.policy.make")(function* () {
+@@ -234,21 +255,24 @@ export const make = Effect.fn("background.policy.make")(function* () {
        expiresAt,
      };
      yield* Ref.update(leasesRef, (leases) => upsertClientActivityLease(leases, lease, now));
@@ -70,7 +70,7 @@ index e59b8df9..a2f2d8d2 100644
  
    const shouldRunScopeWork: BackgroundPolicy["Service"]["shouldRunScopeWork"] = Effect.fn(
      "BackgroundPolicy.shouldRunScopeWork",
-@@ -278,15 +302,18 @@ export const make = Effect.fn("background.policy.make")(function* () {
+@@ -277,15 +301,18 @@ export const make = Effect.fn("background.policy.make")(function* () {
        Effect.andThen(
          Effect.gen(function* () {
            const now = yield* DateTime.now;
@@ -91,7 +91,7 @@ index e59b8df9..a2f2d8d2 100644
          }),
        ),
      ),
-@@ -302,4 +329,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
+@@ -301,4 +328,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
    });
  });
  
@@ -101,11 +101,12 @@ index e59b8df9..a2f2d8d2 100644
 +);
 diff --git a/apps/server/src/notifications/NotificationPolicy.ts b/apps/server/src/notifications/NotificationPolicy.ts
 new file mode 100644
-index 00000000..ff08d3d5
+index 000000000..fddb48687
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationPolicy.ts
-@@ -0,0 +1,138 @@
-+import type { ClientActivityLease, ThreadId } from "@t3tools/contracts";
+@@ -0,0 +1,139 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { ClientActivityLease } from "@t3tools/contracts/background";
 +import * as DateTime from "effect/DateTime";
 +
 +export const NOTIFICATION_SCHEDULE_PHASES = [
@@ -245,11 +246,11 @@ index 00000000..ff08d3d5
 +}
 diff --git a/apps/server/src/notifications/NotificationScheduleStore.ts b/apps/server/src/notifications/NotificationScheduleStore.ts
 new file mode 100644
-index 00000000..613868e8
+index 000000000..2d243de7a
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationScheduleStore.ts
 @@ -0,0 +1,262 @@
-+import type { ThreadId } from "@t3tools/contracts";
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 +import {
 +  RelayAgentActivityState as RelayAgentActivityStateSchema,
 +  type RelayAgentActivityState,
@@ -513,15 +514,13 @@ index 00000000..613868e8
 +}
 diff --git a/apps/server/src/notifications/NotificationScheduler.ts b/apps/server/src/notifications/NotificationScheduler.ts
 new file mode 100644
-index 00000000..7fc18997
+index 000000000..d25e92c2b
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationScheduler.ts
-@@ -0,0 +1,1104 @@
-+import type {
-+  BackgroundPolicySnapshot,
-+  OrchestrationV2DomainEvent,
-+  ThreadId,
-+} from "@t3tools/contracts";
+@@ -0,0 +1,1102 @@
++import type { ThreadId } from "@t3tools/contracts/baseSchemas";
++import type { BackgroundPolicySnapshot } from "@t3tools/contracts/background";
++import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 +import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 +import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 +import * as Cause from "effect/Cause";
@@ -1622,52 +1621,44 @@ index 00000000..7fc18997
 +  } satisfies NotificationScheduler;
 +});
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 37caac38..c5f8ccb6 100644
+index 9bdc34fd2..c071e5dda 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -1473,6 +1473,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
-     | "activeRunId"
+@@ -1864,6 +1864,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
      | "latestRunId"
      | "hasActionableProposedPlan"
+     | "runningSubagentCount"
 +    | "lastVisitedAt"
 +    | "deletedAt"
    >;
  
  type ShellThreadRow = {
-@@ -11966,6 +11968,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
-               latestRunBackgroundWake: state.latestRunBackgroundWake,
+@@ -14630,6 +14632,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                pendingRuntimeRequest: state.pendingRuntimeRequest,
                pendingBackgroundTasks: state.pendingBackgroundTasks,
+               runningSubagentCount: state.runningSubagentCount,
 +              lastVisitedAt: state.thread.lastVisitedAt,
 +              deletedAt: state.thread.deletedAt,
              })),
            ),
          );
 diff --git a/apps/server/src/persistence/Migrations.ts b/apps/server/src/persistence/Migrations.ts
-index a9f4c96d..eed10cc7 100644
+index 6231de042..e32236cd8 100644
 --- a/apps/server/src/persistence/Migrations.ts
 +++ b/apps/server/src/persistence/Migrations.ts
-@@ -146,6 +146,7 @@ import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
- import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
- import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
- import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
-+import Migration0136 from "./Migrations/136_NotificationSchedules.ts";
- 
- const migrationEntries = [
-   [1, "OrchestrationEvents", Migration0001],
-@@ -284,6 +285,7 @@ const migrationEntries = [
-   [133, "StripStoredToolOutputImageBytes", Migration0133],
-   [134, "RefreshLinkLabelSearchText", Migration0134],
-   [135, "ScheduledTaskGateScript", Migration0135],
-+  [136, "NotificationSchedules", Migration0136],
+@@ -530,6 +530,7 @@ const migrationEntries = [
+     () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
+   ],
+   [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
++  [192, "NotificationSchedules", () => import("./Migrations/192_NotificationSchedules.ts")],
  ] as const;
  
  export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
-diff --git a/apps/server/src/persistence/Migrations/136_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/136_NotificationSchedules.ts
+diff --git a/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts
 new file mode 100644
-index 00000000..bc868b30
+index 000000000..bc868b303
 --- /dev/null
-+++ b/apps/server/src/persistence/Migrations/136_NotificationSchedules.ts
++++ b/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts
 @@ -0,0 +1,25 @@
 +import * as Effect from "effect/Effect";
 +import * as SqlClient from "effect/sql/SqlClient";
@@ -1694,23 +1685,11 @@ index 00000000..bc868b30
 +    ON notification_schedules (deadline_at_ms)
 +  `;
 +});
-diff --git a/apps/server/src/persistence/reconcileV2PreviewMigration.test.ts b/apps/server/src/persistence/reconcileV2PreviewMigration.test.ts
-index dfb95285..cfafe7b1 100644
---- a/apps/server/src/persistence/reconcileV2PreviewMigration.test.ts
-+++ b/apps/server/src/persistence/reconcileV2PreviewMigration.test.ts
-@@ -114,6 +114,7 @@ describe("V2 preview upgrade", () => {
-         [133, "StripStoredToolOutputImageBytes"],
-         [134, "RefreshLinkLabelSearchText"],
-         [135, "ScheduledTaskGateScript"],
-+        [136, "NotificationSchedules"],
-       ]);
-       assert.deepStrictEqual(yield* runMigrations(), []);
-       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
 diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
-index a16b9d99..b9069a66 100644
+index da762c268..eba3935c4 100644
 --- a/apps/server/src/relay/AgentAwarenessRelay.ts
 +++ b/apps/server/src/relay/AgentAwarenessRelay.ts
-@@ -11,6 +11,7 @@ import {
+@@ -10,6 +10,7 @@ import {
    RelayApi,
    RelayAgentActivityPublishRateLimitedError,
    RelayAuthInvalidError,
@@ -1718,7 +1697,7 @@ index a16b9d99..b9069a66 100644
    type RelayAgentActivityPublishProofPayload,
    type RelayAgentActivityState,
  } from "@t3tools/contracts/relay";
-@@ -23,13 +24,18 @@ import {
+@@ -22,13 +23,18 @@ import {
  import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
  import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
  import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
@@ -1736,9 +1715,9 @@ index a16b9d99..b9069a66 100644
  import * as Effect from "effect/Effect";
 +import * as Exit from "effect/Exit";
  import * as Fiber from "effect/Fiber";
+ import * as Latch from "effect/Latch";
  import * as Layer from "effect/Layer";
- import * as Option from "effect/Option";
-@@ -51,7 +57,17 @@ import {
+@@ -52,7 +58,17 @@ import {
    RELAY_URL_SECRET,
  } from "../cloud/config.ts";
  import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
@@ -1756,7 +1735,7 @@ index a16b9d99..b9069a66 100644
  import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
  import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
  import * as ProjectService from "../project/ProjectService.ts";
-@@ -297,6 +313,7 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
+@@ -287,6 +303,7 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
    readonly environmentId: string;
    readonly threadId: ThreadId;
    readonly state: RelayAgentActivityState | null;
@@ -1764,7 +1743,7 @@ index a16b9d99..b9069a66 100644
    readonly jti: string;
  }) {
    const now = yield* DateTime.now;
-@@ -311,11 +328,78 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
+@@ -301,11 +318,78 @@ const makePublishProof = Effect.fn("makePublishProof")(function* (input: {
      environmentId: input.environmentId as RelayAgentActivityPublishProofPayload["environmentId"],
      threadId: input.threadId,
      state: input.state,
@@ -1843,14 +1822,15 @@ index a16b9d99..b9069a66 100644
  function describeThreadShellForAwareness(
    thread: Option.Option<AgentAwarenessThread>,
  ): Record<string, unknown> {
-@@ -455,10 +539,28 @@ export const make = Effect.gen(function* () {
-   const projects = yield* ProjectService.ProjectService;
+@@ -467,11 +551,29 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
+   const serverEnvironment = yield* ServerEnvironment.ServerEnvironmentIdentity;
    const random = yield* SecureRandom.SecureRandom;
    const signingKey = yield* EnvironmentSigningKey;
 +  const httpClient = yield* HttpClient.HttpClient;
    const scope = yield* Effect.scope;
    const startedAt = (yield* DateTime.now).epochMilliseconds;
    const catchUpRequests = yield* Queue.dropping<void>(1);
+   const catchUpIdle = yield* Latch.make(true);
    const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
 +  const scheduleStore = Option.getOrUndefined(
 +    yield* Effect.serviceOption(NotificationScheduleStore.NotificationScheduleStore),
@@ -1872,7 +1852,7 @@ index a16b9d99..b9069a66 100644
    // Threads last published as starting or running, the only ones the heartbeat renews. True once
    // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
    const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
-@@ -511,6 +613,58 @@ export const make = Effect.gen(function* () {
+@@ -553,6 +655,58 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
  
    let cachedRelayClient: Effect.Success<ReturnType<typeof makeRelayClient>> | undefined;
    let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
@@ -1931,7 +1911,7 @@ index a16b9d99..b9069a66 100644
  
    // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
    const publishConfirmDeadlines = new Map<ThreadId, number>();
-@@ -563,6 +717,7 @@ export const make = Effect.gen(function* () {
+@@ -607,6 +761,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
    const resetPublishedConnection = Effect.gen(function* () {
      publishedRelayConfig = undefined;
      cachedRelayClient = undefined;
@@ -1939,7 +1919,7 @@ index a16b9d99..b9069a66 100644
      publishConfirmDeadlines.clear();
      heldCompletions.clear();
      heartbeatDueByWorkingThread.clear();
-@@ -606,51 +761,71 @@ export const make = Effect.gen(function* () {
+@@ -673,51 +828,71 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
      }
      const environmentId = yield* serverEnvironment.getEnvironmentId;
  
@@ -2042,10 +2022,10 @@ index a16b9d99..b9069a66 100644
      });
  
      // Read only this thread; full shell reads would make each activity event scale with all threads.
-@@ -752,11 +927,17 @@ export const make = Effect.gen(function* () {
-           : null;
+@@ -845,11 +1020,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
        if (unsettled?.state?.phase === "completed") {
          const completion = unsettled.state;
+         yield* setPendingRemoval(threadId, true);
 -        yield* publishState({
 +        const completionEventKey = notificationEventKey({
 +          state: completion,
@@ -2062,10 +2042,10 @@ index a16b9d99..b9069a66 100644
          heldCompletions.delete(threadId);
          publishedWaitByThread.delete(threadId);
          publishConfirmDeadlines.set(threadId, nowMs + 5_000);
-@@ -802,11 +983,20 @@ export const make = Effect.gen(function* () {
-       heartbeatDue && projectedState !== null
-         ? { ...projectedState, updatedAt: DateTime.formatIso(yield* DateTime.now) }
+@@ -900,11 +1081,20 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
          : projectedState;
+     // The relay may keep a result even if its answer is lost, so the next run still clears it.
+     if (isTerminalOrRemoved && state !== null) yield* setPendingRemoval(threadId, true);
 -    yield* publishState({
 +    const eventKey =
 +      state !== null
@@ -2082,10 +2062,10 @@ index a16b9d99..b9069a66 100644
 -    }).pipe(withRelayClientTracing);
 +      eventKey,
 +    });
-     if (state !== null && childRequestId !== undefined) {
-       childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
+     if (state !== null && childWait !== null) {
+       childWait.child.alert = { requestId: childWait.requestId, updatedAt: state.updatedAt };
      }
-@@ -898,6 +1088,295 @@ export const make = Effect.gen(function* () {
+@@ -996,6 +1186,295 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
      return pending;
    });
  
@@ -2379,9 +2359,9 @@ index a16b9d99..b9069a66 100644
 +  }
 +
    const processThreadPublish = Effect.fnUntraced(function* (threadId: ThreadId) {
+     const generation = linkGeneration;
      const retry = publishRetries.get(threadId);
-     if (retry?.timer !== undefined) {
-@@ -1093,6 +1572,7 @@ export const make = Effect.gen(function* () {
+@@ -1210,6 +1689,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
            });
            break;
        }
@@ -2389,21 +2369,23 @@ index a16b9d99..b9069a66 100644
        yield* forkParked(
          Effect.sleep("1 second").pipe(
            Effect.andThen(publishActiveThreadsWhenConfigured(startupState !== "enabled")),
-@@ -1140,7 +1620,8 @@ export const make = Effect.gen(function* () {
+@@ -1258,7 +1738,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
  
    return AgentAwarenessRelay.of({
      publishThread,
--    drain: worker.drain,
-+    drain:
-+      scheduler === undefined ? worker.drain : worker.drain.pipe(Effect.andThen(scheduler.drain)),
+-    drain: catchUpIdle.await.pipe(Effect.andThen(worker.drain)),
++    drain: catchUpIdle.await.pipe(
++      Effect.andThen(worker.drain),
++      Effect.andThen(scheduler === undefined ? Effect.void : scheduler.drain),
++    ),
      requestCatchUp: Effect.fn("AgentAwarenessRelay.requestCatchUp")(function () {
        return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);
      }),
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index cffb7dfe..7a9e0552 100644
+index cd17c37a8..db8fa2af3 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
-@@ -143,6 +143,7 @@ import * as Keybindings from "./keybindings.ts";
+@@ -153,6 +153,7 @@ import * as Keybindings from "./keybindings.ts";
  import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
  import * as ServerOwnership from "./serverOwnership.ts";
  import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
@@ -2411,7 +2393,7 @@ index cffb7dfe..7a9e0552 100644
  import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
  import * as ServerSettings from "./serverSettings.ts";
  import * as ManagedLimits from "./policy/managedLimits.ts";
-@@ -454,7 +455,9 @@ const layerPlatformServices = DocumentText.layer.pipe(
+@@ -479,7 +480,9 @@ const layerPlatformServices = DocumentText.layer.pipe(
    ),
  );
  
@@ -2423,19 +2405,20 @@ index cffb7dfe..7a9e0552 100644
  const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
  
 diff --git a/apps/web/src/lib/backgroundActivityReporter.ts b/apps/web/src/lib/backgroundActivityReporter.ts
-index c5386a90..beab9e70 100644
+index 60f646697..ab35a57c5 100644
 --- a/apps/web/src/lib/backgroundActivityReporter.ts
 +++ b/apps/web/src/lib/backgroundActivityReporter.ts
-@@ -8,6 +8,8 @@ import {
-   type BackgroundScope,
-   type ClientActivityReportInput,
-   type EnvironmentId,
-+  ORCHESTRATION_V2_WS_METHODS,
-+  ThreadId,
-   WS_METHODS,
- } from "@t3tools/contracts";
+@@ -5,7 +5,8 @@ import {
+   type EnvironmentRpcSubscriptionObservation,
+ } from "@t3tools/client-runtime/rpc";
+ import type { BackgroundScope, ClientActivityReportInput } from "@t3tools/contracts/background";
+-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
++import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+ import { WS_METHODS } from "@t3tools/contracts/rpc";
  import * as Clock from "effect/Clock";
-@@ -174,6 +176,12 @@ function scopeForSubscription(
+ import * as DateTime from "effect/DateTime";
+@@ -171,6 +172,12 @@ function scopeForSubscription(
    if (observation.method === WS_METHODS.subscribeResourceTelemetry) {
      return { type: "diagnostics" };
    }
@@ -2449,13 +2432,13 @@ index c5386a90..beab9e70 100644
      return null;
    }
 diff --git a/infra/relay/src/agentActivity/AgentActivityPublisher.ts b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
-index 7f882cff..1d62872b 100644
+index 7e6a8cb47..19ae44dc5 100644
 --- a/infra/relay/src/agentActivity/AgentActivityPublisher.ts
 +++ b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
-@@ -58,6 +58,14 @@ export class AgentActivityPublisher extends Context.Service<
-       readonly environmentPublicKey: string;
+@@ -69,6 +69,14 @@ export class AgentActivityPublisher extends Context.Service<
        readonly threadId: string;
        readonly state: RelayAgentActivityState | null;
+       readonly proofJti: string;
 +      readonly alertMode?: "suppress";
 +    }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
 +    readonly publishAlert: (input: {
@@ -2467,7 +2450,7 @@ index 7f882cff..1d62872b 100644
      }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
      readonly replayForLiveActivityRegistration: (input: {
        readonly userId: string;
-@@ -81,6 +89,8 @@ const make = Effect.gen(function* () {
+@@ -92,6 +100,8 @@ const make = Effect.gen(function* () {
      readonly targets: ReadonlyArray<LiveActivities.TargetRow>;
      readonly state: RelayAgentActivityState | null;
      readonly nowMs: number;
@@ -2476,7 +2459,7 @@ index 7f882cff..1d62872b 100644
    }) {
      const { targets } = input;
      // Only iOS targets with a running Live Activity read the aggregate, and few users have one,
-@@ -98,13 +108,20 @@ const make = Effect.gen(function* () {
+@@ -109,13 +119,20 @@ const make = Effect.gen(function* () {
        targets,
        Effect.fnUntraced(function* (target) {
          if (target.platform === "android") {
@@ -2498,7 +2481,7 @@ index 7f882cff..1d62872b 100644
          });
        }),
        { concurrency: 4 },
-@@ -232,6 +249,71 @@ const make = Effect.gen(function* () {
+@@ -238,6 +255,71 @@ const make = Effect.gen(function* () {
              targets,
              state: input.state,
              nowMs: now.epochMilliseconds,
@@ -2570,7 +2553,7 @@ index 7f882cff..1d62872b 100644
            }),
          { concurrency: 4 },
        );
-@@ -241,6 +323,7 @@ const make = Effect.gen(function* () {
+@@ -247,6 +329,7 @@ const make = Effect.gen(function* () {
          deliveries: deliveries.filter(
            (delivery): delivery is RelayDeliveryResult => delivery !== null,
          ),
@@ -2579,7 +2562,7 @@ index 7f882cff..1d62872b 100644
      }),
    });
 diff --git a/infra/relay/src/agentActivity/ApnsDeliveries.ts b/infra/relay/src/agentActivity/ApnsDeliveries.ts
-index 735b61f5..54f48a05 100644
+index d5af0ed2f..b9bb0dfbb 100644
 --- a/infra/relay/src/agentActivity/ApnsDeliveries.ts
 +++ b/infra/relay/src/agentActivity/ApnsDeliveries.ts
 @@ -1,6 +1,7 @@
@@ -2590,7 +2573,7 @@ index 735b61f5..54f48a05 100644
    RelayAgentAwarenessPreferences,
    RelayDeliveryKind,
    RelayDeliveryResult,
-@@ -52,6 +53,7 @@ import {
+@@ -54,6 +55,7 @@ import {
    alertForTerminalAggregate,
    rowPhasesChanged,
    shouldAlertForActivity,
@@ -2598,7 +2581,7 @@ index 735b61f5..54f48a05 100644
  } from "./agentActivityAlerts.ts";
  const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
  const FRESHLY_ARMED_GRACE_MS = 2 * 60 * 1_000;
-@@ -205,12 +207,27 @@ function notificationForState(input: {
+@@ -207,6 +209,20 @@ function notificationForState(input: {
    return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
  }
  
@@ -2619,14 +2602,15 @@ index 735b61f5..54f48a05 100644
  // Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
  function chooseLiveActivityDelivery(input: {
    readonly target: LiveActivities.TargetRow;
-   readonly aggregate: RelayAgentActivityAggregateState | null;
+@@ -214,6 +230,7 @@ function chooseLiveActivityDelivery(input: {
+   readonly state?: RelayAgentActivityState | null;
    readonly nowMs: number;
    readonly replay?: boolean;
 +  readonly suppressAlert?: boolean;
  }): ChosenLiveActivityDelivery | "suppressed" | null {
    const preferences = parsePreferences(input.target.preferences_json);
    if (preferences?.liveActivitiesEnabled === false) {
-@@ -256,20 +273,21 @@ function chooseLiveActivityDelivery(input: {
+@@ -260,29 +277,30 @@ function chooseLiveActivityDelivery(input: {
          kind: "live_activity_update",
          token: input.target.activity_push_token,
          aggregate: nextAggregate,
@@ -2643,7 +2627,16 @@ index 735b61f5..54f48a05 100644
 -              preferences,
 -              nowMs: input.nowMs,
 -              includeUnobserved: true,
--            })),
+-            }) ??
+-            (previousAggregate === null && state
+-              ? alertForFirstResult({
+-                  nextAggregate,
+-                  preferences,
+-                  nowMs: input.nowMs,
+-                  isPublished: (row) =>
+-                    row.environmentId === state.environmentId && row.threadId === state.threadId,
+-                })
+-              : null)),
 +        alert:
 +          input.replay || input.suppressAlert
 +            ? null
@@ -2658,11 +2651,20 @@ index 735b61f5..54f48a05 100644
 +                preferences,
 +                nowMs: input.nowMs,
 +                includeUnobserved: true,
-+              })),
++              }) ??
++              (previousAggregate === null && state
++                ? alertForFirstResult({
++                    nextAggregate,
++                    preferences,
++                    nowMs: input.nowMs,
++                    isPublished: (row) =>
++                      row.environmentId === state.environmentId && row.threadId === state.threadId,
++                  })
++                : null)),
        }
      : "suppressed";
  }
-@@ -280,14 +298,52 @@ function chooseDelivery(input: {
+@@ -293,14 +311,52 @@ function chooseDelivery(input: {
    readonly state?: RelayAgentActivityState | null;
    readonly nowMs: number;
    readonly replay?: boolean;
@@ -2716,7 +2718,7 @@ index 735b61f5..54f48a05 100644
    const notification = input.replay ? null : notificationForState(input);
    return notification && input.target.push_token
      ? {
-@@ -397,6 +453,13 @@ interface LiveActivityDeliveryTarget {
+@@ -410,6 +466,13 @@ interface LiveActivityDeliveryTarget {
    readonly aps_environment?: "sandbox" | "production" | null;
  }
  
@@ -2730,7 +2732,7 @@ index 735b61f5..54f48a05 100644
  // Bundle ids and APS environments vary by build; route per device to avoid DeviceTokenNotForTopic/BadDeviceToken.
  function credentialsForTarget(
    credentials: RelayConfiguration.ApnsCredentials,
-@@ -426,6 +489,8 @@ interface SendLiveActivityDeliveryInputBase {
+@@ -439,6 +502,8 @@ interface SendLiveActivityDeliveryInputBase {
    readonly target: LiveActivityDeliveryTarget;
    readonly token: string;
    readonly sourceJobId: string;
@@ -2739,7 +2741,7 @@ index 735b61f5..54f48a05 100644
  }
  
  export type SendLiveActivityDeliveryInput =
-@@ -486,6 +551,8 @@ export class ApnsDeliveries extends Context.Service<
+@@ -499,6 +564,8 @@ export class ApnsDeliveries extends Context.Service<
        readonly state?: RelayAgentActivityState | null;
        readonly nowMs: number;
        readonly replay?: boolean;
@@ -2748,7 +2750,7 @@ index 735b61f5..54f48a05 100644
      }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
      readonly sendLiveActivity: (
        input: SendLiveActivityDeliveryInput,
-@@ -501,6 +568,7 @@ export class ApnsDeliveries extends Context.Service<
+@@ -514,6 +581,7 @@ export class ApnsDeliveries extends Context.Service<
        readonly token: string;
        readonly sourceJobId: string;
        readonly notification: ApnsNotificationPayload;
@@ -2756,7 +2758,7 @@ index 735b61f5..54f48a05 100644
      }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryError>;
    }
  >()("t3code-relay/agentActivity/ApnsDeliveries") {}
-@@ -688,7 +756,20 @@ const make = Effect.gen(function* () {
+@@ -701,7 +769,20 @@ const make = Effect.gen(function* () {
        return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
      }
      deliveryTarget = currentTarget;
@@ -2775,10 +2777,10 @@ index 735b61f5..54f48a05 100644
 +        return staleJobResult({ deviceId: input.target.device_id, kind: input.kind });
 +      }
 +    } else if (alert) {
+       const queuedAlert = alert;
        const preferences = parsePreferences(currentTarget.preferences_json);
        const previousAggregate = parseAggregate(currentTarget.last_aggregate_json);
-       alert =
-@@ -872,15 +953,18 @@ const make = Effect.gen(function* () {
+@@ -900,15 +981,18 @@ const make = Effect.gen(function* () {
      deliveryTarget = currentTarget;
      const preferences = parsePreferences(currentTarget.preferences_json);
      const alertAllowed =
@@ -2806,7 +2808,7 @@ index 735b61f5..54f48a05 100644
      if (!alertAllowed) {
        yield* attempts.completeSourceJob({
          sourceJobId: input.sourceJobId,
-@@ -971,6 +1055,8 @@ const make = Effect.gen(function* () {
+@@ -999,6 +1083,8 @@ const make = Effect.gen(function* () {
              kind: payload.kind,
              aggregate: payload.aggregate,
              alert: payload.alert ?? null,
@@ -2815,7 +2817,7 @@ index 735b61f5..54f48a05 100644
            });
          case "live_activity_end":
            return sendLiveActivity({
-@@ -985,6 +1071,8 @@ const make = Effect.gen(function* () {
+@@ -1013,6 +1099,8 @@ const make = Effect.gen(function* () {
              kind: payload.kind,
              aggregate: payload.aggregate,
              alert: payload.alert ?? null,
@@ -2824,7 +2826,7 @@ index 735b61f5..54f48a05 100644
            });
          case "push_notification":
            if (payload.notification === null) {
-@@ -1006,6 +1094,7 @@ const make = Effect.gen(function* () {
+@@ -1034,6 +1122,7 @@ const make = Effect.gen(function* () {
              token: payload.target.token,
              sourceJobId: payload.jobId,
              notification: payload.notification,
@@ -2832,7 +2834,7 @@ index 735b61f5..54f48a05 100644
            });
        }
      }).pipe(withSpanAttributes({ "user.id": payload.target.userId }));
-@@ -1048,6 +1137,9 @@ const make = Effect.gen(function* () {
+@@ -1076,6 +1165,9 @@ const make = Effect.gen(function* () {
        if (!delivery) {
          return null;
        }
@@ -2842,7 +2844,7 @@ index 735b61f5..54f48a05 100644
        if (delivery.kind === "push_notification") {
          const result = yield* deliveryQueue.enqueuePushNotification({
            userId: input.target.user_id,
-@@ -1056,21 +1148,25 @@ const make = Effect.gen(function* () {
+@@ -1084,21 +1176,25 @@ const make = Effect.gen(function* () {
            bundleId: input.target.bundle_id,
            apsEnvironment: input.target.aps_environment,
            notification: delivery.notification,
@@ -2879,7 +2881,7 @@ index 735b61f5..54f48a05 100644
        const result = yield* deliveryQueue.enqueueLiveActivity({
          userId: input.target.user_id,
          deviceId: input.target.device_id,
-@@ -1080,8 +1176,16 @@ const make = Effect.gen(function* () {
+@@ -1108,8 +1204,16 @@ const make = Effect.gen(function* () {
          apsEnvironment: input.target.aps_environment,
          aggregate: delivery.aggregate,
          alert,
@@ -2898,10 +2900,10 @@ index 735b61f5..54f48a05 100644
            userId: input.target.user_id,
            deviceId: input.target.device_id,
 diff --git a/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts b/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
-index 09cff518..997d2b81 100644
+index d16b123be..ea48e4108 100644
 --- a/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
 +++ b/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
-@@ -65,6 +65,9 @@ export class ApnsDeliveryQueue extends Context.Service<
+@@ -64,6 +64,9 @@ export class ApnsDeliveryQueue extends Context.Service<
        readonly apsEnvironment?: "sandbox" | "production" | null;
        readonly aggregate: ApnsDeliveryJobPayload["aggregate"];
        readonly alert?: ApnsDeliveryJobPayload["alert"];
@@ -2911,7 +2913,7 @@ index 09cff518..997d2b81 100644
      }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
      readonly enqueuePushNotification: (input: {
        readonly userId: string;
-@@ -73,6 +76,8 @@ export class ApnsDeliveryQueue extends Context.Service<
+@@ -72,6 +75,8 @@ export class ApnsDeliveryQueue extends Context.Service<
        readonly bundleId?: string | null;
        readonly apsEnvironment?: "sandbox" | "production" | null;
        readonly notification: NonNullable<ApnsDeliveryJobPayload["notification"]>;
@@ -2920,7 +2922,7 @@ index 09cff518..997d2b81 100644
      }) => Effect.Effect<RelayDeliveryResult, ApnsDeliveryQueueError>;
    }
  >()("t3code-relay/agentActivity/ApnsDeliveryQueue") {}
-@@ -91,19 +96,21 @@ const make = Effect.gen(function* () {
+@@ -90,19 +95,21 @@ const make = Effect.gen(function* () {
            "relay.delivery.kind": input.kind,
          });
          const now = yield* DateTime.now;
@@ -2955,7 +2957,7 @@ index 09cff518..997d2b81 100644
          yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
          const payload = makeApnsDeliveryJobPayload({
            ...input,
-@@ -150,19 +157,21 @@ const make = Effect.gen(function* () {
+@@ -149,19 +156,21 @@ const make = Effect.gen(function* () {
            "relay.thread_id": input.notification.threadId,
          });
          const now = yield* DateTime.now;
@@ -2990,7 +2992,7 @@ index 09cff518..997d2b81 100644
          yield* Effect.annotateCurrentSpan({ "relay.delivery.job_id": jobId });
          const payload = makeApnsDeliveryJobPayload({
            kind: "push_notification",
-@@ -173,6 +182,9 @@ const make = Effect.gen(function* () {
+@@ -172,6 +181,9 @@ const make = Effect.gen(function* () {
            apsEnvironment: input.apsEnvironment,
            aggregate: null,
            notification: sanitizeApnsNotificationPayload(input.notification),
@@ -3001,7 +3003,7 @@ index 09cff518..997d2b81 100644
            createdAt: DateTime.formatIso(now),
            expiresAt: expiresAtForJob(now.epochMilliseconds),
 diff --git a/infra/relay/src/agentActivity/FcmDeliveries.ts b/infra/relay/src/agentActivity/FcmDeliveries.ts
-index d6ce56df..02fec5b2 100644
+index 0766d1c11..4652ac239 100644
 --- a/infra/relay/src/agentActivity/FcmDeliveries.ts
 +++ b/infra/relay/src/agentActivity/FcmDeliveries.ts
 @@ -30,6 +30,7 @@ import {
@@ -3020,8 +3022,8 @@ index d6ce56df..02fec5b2 100644
 +  alertId: Schema.optional(Schema.String),
  });
  export type FcmDeliveryJob = typeof FcmDeliveryJob.Type;
- const decodeJob = Schema.decodeUnknownEffect(FcmDeliveryJob);
-@@ -74,6 +77,24 @@ export function androidAlertForState(
+ const decodePreferences = Schema.decodeUnknownOption(
+@@ -73,6 +76,24 @@ export function androidAlertForState(
    };
  }
  
@@ -3046,7 +3048,7 @@ index d6ce56df..02fec5b2 100644
  export function androidAlertForAggregate(input: {
    readonly previousAggregate: Pick<RelayAgentActivityAggregateState, "activities">;
    readonly nextAggregate: RelayAgentActivityAggregateState;
-@@ -120,6 +141,8 @@ export class FcmDeliveries extends Context.Service<
+@@ -137,6 +158,8 @@ export class FcmDeliveries extends Context.Service<
        readonly target: LiveActivities.TargetRow;
        readonly state: RelayAgentActivityState | null;
        readonly replay?: boolean;
@@ -3054,8 +3056,8 @@ index d6ce56df..02fec5b2 100644
 +      readonly alertId?: string;
      }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
      readonly process: (
-       body: unknown,
-@@ -169,6 +192,8 @@ const make = Effect.gen(function* () {
+       job: FcmDeliveryJob,
+@@ -187,6 +210,8 @@ const make = Effect.gen(function* () {
            token: input.target.push_token,
            state: input.state,
            ...(input.replay ? { replay: true } : {}),
@@ -3064,7 +3066,7 @@ index d6ce56df..02fec5b2 100644
            queuedAt: now.epochMilliseconds,
          })
          .pipe(Effect.mapError((cause) => new FcmDeliveryError({ operation: "enqueue", cause })));
-@@ -198,6 +223,8 @@ const make = Effect.gen(function* () {
+@@ -213,6 +238,8 @@ const make = Effect.gen(function* () {
        if (!target) return;
        const preferences = decodePreferences(target.preferences_json);
        if (Option.isNone(preferences)) return;
@@ -3073,7 +3075,7 @@ index d6ce56df..02fec5b2 100644
  
        // Re-read at consumption to honor current links, tokens, preferences, and thread states.
        const states = preferences.value.liveActivitiesEnabled
-@@ -215,20 +242,30 @@ const make = Effect.gen(function* () {
+@@ -230,20 +257,30 @@ const make = Effect.gen(function* () {
          : target.last_live_activity_delivery_at && aggregate
            ? { activities: [] }
            : null;
@@ -3107,7 +3109,7 @@ index d6ce56df..02fec5b2 100644
          const link = yield* links.getForUser({
            userId: job.userId,
            environmentId: job.state.environmentId,
-@@ -243,7 +280,12 @@ const make = Effect.gen(function* () {
+@@ -258,7 +295,12 @@ const make = Effect.gen(function* () {
          // Notification-only jobs must not acknowledge another environment's pending card transitions.
          acknowledgeAggregate =
            deliveryUser?.liveActivitiesEnabled === true || !preferences.value.liveActivitiesEnabled;
@@ -3122,10 +3124,10 @@ index d6ce56df..02fec5b2 100644
            preferences.value.liveActivitiesEnabled &&
            previousAggregate &&
 diff --git a/infra/relay/src/agentActivity/agentActivityAlerts.ts b/infra/relay/src/agentActivity/agentActivityAlerts.ts
-index 8a2ecc29..d4c006fe 100644
+index 74578413e..486f9d137 100644
 --- a/infra/relay/src/agentActivity/agentActivityAlerts.ts
 +++ b/infra/relay/src/agentActivity/agentActivityAlerts.ts
-@@ -146,6 +146,16 @@ export function alertForTerminalAggregate(input: {
+@@ -168,6 +168,16 @@ export function alertForTerminalAggregate(input: {
    return alertAllowedForPhase(input.preferences, row.phase) ? alertForActivityRows([row]) : null;
  }
  
@@ -3142,7 +3144,7 @@ index 8a2ecc29..d4c006fe 100644
  export function shouldAlertForActivity(input: {
    readonly phase: RelayAgentActivityAggregateRow["phase"];
    readonly updatedAt: string;
-@@ -153,8 +163,7 @@ export function shouldAlertForActivity(input: {
+@@ -175,8 +185,7 @@ export function shouldAlertForActivity(input: {
    readonly nowMs: number;
  }): boolean {
    return (
@@ -3153,7 +3155,7 @@ index 8a2ecc29..d4c006fe 100644
        isFreshTerminalNotification(input.updatedAt, input.nowMs))
    );
 diff --git a/infra/relay/src/agentActivity/apnsDeliveryJobs.ts b/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
-index b732507a..d3ce8012 100644
+index b732507a7..d3ce8012e 100644
 --- a/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
 +++ b/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
 @@ -60,6 +60,8 @@ export const ApnsDeliveryJobPayload = Schema.Struct({
@@ -3184,7 +3186,7 @@ index b732507a..d3ce8012 100644
      expiresAt: input.expiresAt,
    };
 diff --git a/infra/relay/src/environments/EnvironmentPublishSignatures.ts b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
-index 625ce46c..4c050001 100644
+index 068f3e978..05bae1db9 100644
 --- a/infra/relay/src/environments/EnvironmentPublishSignatures.ts
 +++ b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
 @@ -1,11 +1,14 @@
@@ -3202,10 +3204,10 @@ index 625ce46c..4c050001 100644
    RELAY_ACTIVITY_PUBLISH_TYP,
    verifyRelayJwt,
  } from "@t3tools/shared/relayJwt";
-@@ -71,6 +74,12 @@ export class EnvironmentPublishSignatures extends Context.Service<
+@@ -61,6 +64,12 @@ export class EnvironmentPublishSignatures extends Context.Service<
        readonly threadId: string;
        readonly request: RelayAgentActivityPublishRequest;
-     }) => Effect.Effect<void, EnvironmentPublishSignatureError>;
+     }) => Effect.Effect<{ readonly jti: string }, EnvironmentPublishSignatureError>;
 +    readonly verifyAlert: (input: {
 +      readonly environmentId: string;
 +      readonly environmentPublicKey: string;
@@ -3215,17 +3217,17 @@ index 625ce46c..4c050001 100644
    }
  >()("t3code-relay/environments/EnvironmentPublishSignatures") {}
  
-@@ -147,6 +156,7 @@ const make = Effect.gen(function* () {
-         proof.environmentId !== input.environmentId ||
+@@ -124,6 +133,7 @@ const make = Effect.gen(function* () {
          proof.threadId !== input.threadId ||
          proof.sub !== input.environmentId ||
+         proof.jti.length > MAX_PROOF_JTI_LENGTH ||
 +        proof.alertMode !== input.request.alertMode ||
          stableStringify(proof.state) !== stableStringify(input.request.state) ||
          (input.request.state !== null &&
            (input.request.state.environmentId !== input.environmentId ||
-@@ -204,6 +214,114 @@ const make = Effect.gen(function* () {
-         });
+@@ -138,6 +148,114 @@ const make = Effect.gen(function* () {
        }
+       return { jti: proof.jti };
      }),
 +    verifyAlert: Effect.fn("relay.environment_publish_signatures.verify_alert")(function* (input) {
 +      yield* Effect.annotateCurrentSpan({
@@ -3339,18 +3341,18 @@ index 625ce46c..4c050001 100644
  });
  
 diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
-index bd27c215..6f041a7b 100644
+index 0f076e191..cce73d9f6 100644
 --- a/infra/relay/src/http/Api.ts
 +++ b/infra/relay/src/http/Api.ts
-@@ -1476,6 +1476,7 @@ export const layerServerApi = HttpApiBuilder.group(
-             environmentPublicKey: principal.environmentPublicKey,
+@@ -1497,6 +1497,7 @@ export const layerServerApi = HttpApiBuilder.group(
              threadId: params.threadId,
              state: payload.state,
+             proofJti: proof.jti,
 +            ...(payload.alertMode === undefined ? {} : { alertMode: payload.alertMode }),
            });
          },
          mapErrorTags({
-@@ -1593,6 +1594,153 @@ export const layerServerApi = HttpApiBuilder.group(
+@@ -1614,6 +1615,153 @@ export const layerServerApi = HttpApiBuilder.group(
      );
  
      return activityHandlers
@@ -3505,10 +3507,10 @@ index bd27c215..6f041a7b 100644
          "registerManagedEndpointRecovery",
          Effect.fn("relay.api.server.registerManagedEndpointRecovery")(
 diff --git a/packages/contracts/src/relay.ts b/packages/contracts/src/relay.ts
-index 5e7497f1..24128bb4 100644
+index bb9394c5f..966586fd4 100644
 --- a/packages/contracts/src/relay.ts
 +++ b/packages/contracts/src/relay.ts
-@@ -273,11 +273,15 @@ export const RelayManagedEndpointRecoveryProofPayload = Schema.Union([
+@@ -276,11 +276,15 @@ export const RelayManagedEndpointRecoveryProofPayload = Schema.Union([
  export type RelayManagedEndpointRecoveryProofPayload =
    typeof RelayManagedEndpointRecoveryProofPayload.Type;
  
@@ -3524,7 +3526,7 @@ index 5e7497f1..24128bb4 100644
  });
  export type RelayAgentActivityPublishProofPayload =
    typeof RelayAgentActivityPublishProofPayload.Type;
-@@ -289,9 +293,35 @@ export const RelayAgentActivityPublishRequest = Schema.Struct({
+@@ -292,9 +296,35 @@ export const RelayAgentActivityPublishRequest = Schema.Struct({
    proof: TrimmedNonEmptyString.annotate({
      description: "Environment-signed JWT covering this published activity state.",
    }),
@@ -3560,7 +3562,7 @@ index 5e7497f1..24128bb4 100644
  export const RelayEnvironmentLinkScope = Schema.Literals([
    "agent_activity_notifications",
    "managed_tunnels",
-@@ -1049,9 +1079,15 @@ export const RelayT3ChatLinkRequestResponse = Schema.Struct({
+@@ -1057,9 +1087,15 @@ export const RelayT3ChatLinkRequestResponse = Schema.Struct({
  });
  export type RelayT3ChatLinkRequestResponse = typeof RelayT3ChatLinkRequestResponse.Type;
  
@@ -3576,7 +3578,7 @@ index 5e7497f1..24128bb4 100644
  });
  export type RelayPublishResponse = typeof RelayPublishResponse.Type;
  
-@@ -1331,6 +1367,19 @@ const RelayServerGroup = HttpApiGroup.make("server")
+@@ -1383,6 +1419,19 @@ const RelayServerGroup = HttpApiGroup.make("server")
          error: RelayAgentActivityPublishErrors,
        },
      ).annotate(OpenApi.Summary, "Publish agent activity"),
@@ -3597,10 +3599,10 @@ index 5e7497f1..24128bb4 100644
        "updateLinkPreferences",
        "/v1/environments/:environmentId/link-preferences",
 diff --git a/packages/shared/src/relayJwt.ts b/packages/shared/src/relayJwt.ts
-index 8ef7bf51..5d15ba09 100644
+index 1752754c7..daa421312 100644
 --- a/packages/shared/src/relayJwt.ts
 +++ b/packages/shared/src/relayJwt.ts
-@@ -14,6 +14,7 @@ export const RELAY_HEALTH_REQUEST_TYP = "t3-cloud-health+jwt";
+@@ -19,6 +19,7 @@ export const RELAY_HEALTH_REQUEST_TYP = "t3-cloud-health+jwt";
  export const RELAY_MINT_RESPONSE_TYP = "t3-env-mint+jwt";
  export const RELAY_HEALTH_RESPONSE_TYP = "t3-env-health+jwt";
  export const RELAY_ACTIVITY_PUBLISH_TYP = "t3-env-activity+jwt";

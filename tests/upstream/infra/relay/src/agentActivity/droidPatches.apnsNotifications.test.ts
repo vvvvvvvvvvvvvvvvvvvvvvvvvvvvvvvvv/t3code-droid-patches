@@ -1,5 +1,5 @@
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
