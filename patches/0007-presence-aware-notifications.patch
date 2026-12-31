@@ -1650,15 +1650,15 @@ index 6231de042..e32236cd8 100644
      () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
    ],
    [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
-+  [192, "NotificationSchedules", () => import("./Migrations/192_NotificationSchedules.ts")],
++  [193, "NotificationSchedules", () => import("./Migrations/193_NotificationSchedules.ts")],
  ] as const;
  
  export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
-diff --git a/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts
+diff --git a/apps/server/src/persistence/Migrations/193_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/193_NotificationSchedules.ts
 new file mode 100644
 index 000000000..bc868b303
 --- /dev/null
-+++ b/apps/server/src/persistence/Migrations/192_NotificationSchedules.ts
++++ b/apps/server/src/persistence/Migrations/193_NotificationSchedules.ts
 @@ -0,0 +1,25 @@
 +import * as Effect from "effect/Effect";
 +import * as SqlClient from "effect/sql/SqlClient";

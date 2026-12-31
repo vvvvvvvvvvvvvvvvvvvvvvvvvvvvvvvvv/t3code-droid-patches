@@ -648,10 +648,10 @@ describe("notification scheduler", () => {
     }),
   );
 
-  it.effect("persists schedules through the SQLite store and registers migration 192", () =>
+  it.effect("persists schedules through the SQLite store and registers migration 193", () =>
     Effect.gen(function* () {
       assert.isTrue(
-        migrationManifest.some(([id, name]) => id === 192 && name === "NotificationSchedules"),
+        migrationManifest.some(([id, name]) => id === 193 && name === "NotificationSchedules"),
       );
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
