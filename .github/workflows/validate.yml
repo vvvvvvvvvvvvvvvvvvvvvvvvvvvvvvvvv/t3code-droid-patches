@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: read
 
 jobs:
@@ -36,12 +37,18 @@ jobs:
           node -e "JSON.parse(require('node:fs').readFileSync('patches/index.json', 'utf8'))"
           node -e "JSON.parse(require('node:fs').readFileSync('tests/upstream-focused.json', 'utf8'))"
 
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true
+
   upstream-patches:
     name: Apply patches and run upstream regressions (${{ matrix.track }})
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         track: [stable, nightly]
     steps:
@@ -92,3 +99,9 @@ jobs:
             --upstream upstream \
             --tag "${{ steps.upstream.outputs.tag }}" \
             --output manifest.json
+
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true

@@ -25,6 +25,7 @@ on:
         type: string
 
 permissions:
+  actions: write
   contents: read
 
 jobs:
@@ -78,6 +79,12 @@ jobs:
           name: manifest-partial-${{ inputs.upstream_tag }}
           path: manifest-partial.json
           retention-days: 7
+
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true
 
   quality:
     name: Full quality checks ${{ inputs.upstream_tag }}
@@ -136,6 +143,12 @@ jobs:
       - name: Run full upstream quality check
         working-directory: upstream
         run: vp run check
+
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true
 
   packages:
     name: Full package tests ${{ inputs.upstream_tag }}
@@ -217,6 +230,12 @@ jobs:
             --filter '!@t3tools/monorepo' \
             --filter '!@t3tools/web' \
             test --testTimeout 60000
+
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true
 
   web:
     name: Full web tests ${{ inputs.upstream_tag }} (${{ matrix.shard }}/2)
@@ -310,6 +329,12 @@ jobs:
           vp run --filter @t3tools/web build
           node apps/web/scripts/verify-built-boot.ts
 
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true
+
   server:
     name: Full server tests ${{ inputs.upstream_tag }} (${{ matrix.shard }}/8)
     needs: [prepare]
@@ -394,3 +419,9 @@ jobs:
       - name: Run full upstream server tests
         working-directory: upstream
         run: vp run --filter t3 test --shard ${{ matrix.shard }}/8
+
+      - name: Cancel workflow run on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" || true

@@ -22,6 +22,7 @@ on:
         type: string
 
 permissions:
+  actions: write
   contents: read
 
 concurrency:
@@ -37,6 +38,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       has_build: ${{ steps.plan.outputs.has_build }}
       plans: ${{ steps.plan.outputs.plans }}
+      skip: ${{ steps.guard.outputs.skip }}
     steps:
       - name: Checkout patch repository
         uses: actions/checkout@v4
@@ -48,8 +50,30 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Guard scheduled retries after failed release runs
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "schedule" ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          failed="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow release.yml --limit 30 \
+            --json databaseId,headSha,status,conclusion \
+            --jq '.[] | "\(.databaseId) \(.headSha) \(.status) \(.conclusion)"' |
+            awk -v sha="${GITHUB_SHA}" -v run="${GITHUB_RUN_ID}" '$2 == sha && $1 != run && $3 == "completed" && ($4 == "failure" || $4 == "cancelled" || $4 == "timed_out") { count++ } END { print count + 0 }')"
+          if [[ "${failed}" -gt 0 ]]; then
+            echo "Scheduled release paused: a release run on ${GITHUB_SHA} already failed or was cancelled. Push a fix or dispatch manually to retry." >&2
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Plan releases
         id: plan
+        if: steps.guard.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           DISPATCH_CHANNEL: ${{ inputs.channel }}
@@ -419,6 +443,7 @@ jobs:
     if: |
       !cancelled() &&
       needs.resolve.result == 'success' &&
+      needs.resolve.outputs.skip != 'true' &&
       needs.build.result == 'skipped' &&
       (needs.validate.result == 'skipped' || needs.validate.result == 'success')
     runs-on: ubuntu-24.04

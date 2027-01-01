@@ -184,7 +184,9 @@ Update behavior:
   tests, 2 web shards, and 8 server shards. Also manually dispatchable.
 - `.github/workflows/release.yml` — stable + nightly upstream tracking, full
   upstream validation gating, build, smoke, update/migration validation,
-  staged publication, public verification, and feed update.
+  staged publication, public verification, and feed update. Failed jobs cancel
+  the rest of the workflow run, and scheduled runs pause after a failed release
+  run on the same commit until a fix lands or a manual dispatch retries.
 
 ## Build and validate locally
 
@@ -254,6 +256,9 @@ sh -n scripts/install.sh
     feed monotonically as its final step.
   - A separate feed-reconciliation job repairs a missing, stale, or malformed
     channel feed on skipped builds without rebuilding.
+  - Failed validation or build jobs cancel the rest of the run, and scheduled
+    release runs pause when a run on the same commit failed or was cancelled;
+    push a fix or dispatch manually to retry.
 
 Manual dispatches:
 
