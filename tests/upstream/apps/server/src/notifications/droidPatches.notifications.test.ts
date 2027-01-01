@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { AuthSessionId, EnvironmentId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  BackgroundPolicySnapshot,
-  ClientActivityLease,
-} from "@t3tools/contracts/background";
+import {
+  AuthSessionId,
+  EnvironmentId,
+  RpcClientId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { BackgroundPolicySnapshot, ClientActivityLease } from "@t3tools/contracts/background";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -19,7 +21,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NotificationPolicy from "./NotificationPolicy.ts";
 import * as NotificationScheduleStore from "./NotificationScheduleStore.ts";
 import * as NotificationScheduler from "./NotificationScheduler.ts";
-import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  migrationManifest,
+  runMigrations,
+} from "../persistence/Migrations.ts";
 
 const THREAD_ID = ThreadId.make("thread-1");
 const SECOND_THREAD_ID = ThreadId.make("thread-2");
@@ -648,10 +654,12 @@ describe("notification scheduler", () => {
     }),
   );
 
-  it.effect("persists schedules through the SQLite store and registers migration 193", () =>
+  it.effect("persists schedules through the SQLite store and registers its migration", () =>
     Effect.gen(function* () {
       assert.isTrue(
-        migrationManifest.some(([id, name]) => id === 193 && name === "NotificationSchedules"),
+        migrationManifest.some(
+          ([id, name]) => id === BUILD_MIGRATION_HEAD && name === "NotificationSchedules",
+        ),
       );
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();

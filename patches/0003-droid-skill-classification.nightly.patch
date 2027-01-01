@@ -1,0 +1,266 @@
+diff --git a/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts b/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
+index 8568d115c..495622200 100644
+--- a/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
++++ b/packages/provider-acp-registry/src/server/AcpRegistryRuntimeCoordinator.ts
+@@ -60,9 +60,11 @@ export class AcpRegistryRuntimeCoordinator extends Context.Service<
+     readonly publishAvailableCommands: (
+       instanceId: ProviderInstanceId,
+       commands: AcpRegistryAvailableCommands,
++      sessionId?: string,
+     ) => Effect.Effect<void>;
+     readonly getAvailableCommands: (
+       instanceId: ProviderInstanceId,
++      sessionId?: string,
+     ) => Effect.Effect<Option.Option<AcpRegistryAvailableCommands>>;
+     readonly watchAvailableCommands: (
+       instanceId: ProviderInstanceId,
+@@ -128,8 +130,15 @@ const make = Effect.gen(function* () {
+   const foregroundStarts = yield* PubSub.unbounded<string>();
+   const activeForegroundCounts = yield* Ref.make(new Map<string, number>());
+   // Each publish stores a new object, so a repeated advertisement still reaches the watchers.
++  // `latest` feeds the picker; `bySession` lets each native session rewrite against its own catalog.
+   const availableCommands = yield* SubscriptionRef.make<
+-    ReadonlyMap<ProviderInstanceId, { readonly commands: AcpRegistryAvailableCommands }>
++    ReadonlyMap<
++      ProviderInstanceId,
++      {
++        readonly latest: AcpRegistryAvailableCommands;
++        readonly bySession: ReadonlyMap<string, AcpRegistryAvailableCommands>;
++      }
++    >
+   >(new Map());
+   const liveConfigurations = yield* SubscriptionRef.make<LiveConfigurationState>({
+     nextRevision: 0,
+@@ -190,22 +199,28 @@ const make = Effect.gen(function* () {
+       SubscriptionRef.update(availableCommands, (current) => withoutEntry(current, instanceId));
+ 
+   const publishAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["publishAvailableCommands"] =
+-    (instanceId, commands) =>
+-      SubscriptionRef.update(availableCommands, (current) =>
+-        new Map(current).set(instanceId, { commands }),
+-      );
++    (instanceId, commands, sessionId) =>
++      SubscriptionRef.update(availableCommands, (current) => {
++        const bySession = new Map(current.get(instanceId)?.bySession);
++        if (sessionId !== undefined) bySession.set(sessionId, commands);
++        return new Map(current).set(instanceId, { latest: commands, bySession });
++      });
+ 
+   const getAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["getAvailableCommands"] =
+-    Effect.fn("AcpRegistryRuntimeCoordinator.getAvailableCommands")(function* (instanceId) {
+-      const entry = (yield* SubscriptionRef.get(availableCommands)).get(instanceId);
+-      return Option.fromNullishOr(entry?.commands);
+-    });
++    Effect.fn("AcpRegistryRuntimeCoordinator.getAvailableCommands")(
++      function* (instanceId, sessionId) {
++        const entry = (yield* SubscriptionRef.get(availableCommands)).get(instanceId);
++        return Option.fromNullishOr(
++          sessionId === undefined ? entry?.latest : entry?.bySession.get(sessionId),
++        );
++      },
++    );
+ 
+   const watchAvailableCommands: AcpRegistryRuntimeCoordinator["Service"]["watchAvailableCommands"] =
+     (instanceId, onUpdate) =>
+-      selectedChanges(availableCommands, (current) => current.get(instanceId)).pipe(
++      selectedChanges(availableCommands, (current) => current.get(instanceId)?.latest).pipe(
+         Stream.filter(Predicate.isNotUndefined),
+-        Stream.runForEach(({ commands }) => onUpdate(commands)),
++        Stream.runForEach((commands) => onUpdate(commands)),
+       );
+ 
+   const clearLiveConfiguration: AcpRegistryRuntimeCoordinator["Service"]["clearLiveConfiguration"] =
+diff --git a/packages/provider-acp-registry/src/server/adapter.ts b/packages/provider-acp-registry/src/server/adapter.ts
+index 7fd8870d0..3d9882773 100644
+--- a/packages/provider-acp-registry/src/server/adapter.ts
++++ b/packages/provider-acp-registry/src/server/adapter.ts
+@@ -47,6 +47,7 @@ import {
+   normalizeAcpRegistryCommands,
+   normalizeAcpRegistryLiveConfiguration,
+   normalizeAcpRegistryWebUrl,
++  rewriteAcpRegistrySkillMention,
+ } from "./probe.ts";
+ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
+ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+@@ -361,10 +362,11 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
+     ...(runtimeCoordinator === undefined
+       ? {}
+       : {
+-          onAvailableCommandsUpdate: (commands) =>
++          onAvailableCommandsUpdate: (commands, sessionId?: string) =>
+             runtimeCoordinator.publishAvailableCommands(
+               options.instanceId,
+-              normalizeAcpRegistryCommands(commands),
++              normalizeAcpRegistryCommands(commands, isDroid ? "factory-droid" : registryAgentId),
++              sessionId,
+             ),
+           ...(isDevin
+             ? {
+@@ -385,6 +387,20 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
+                   ),
+               }
+             : {}),
++          ...(isDroid
++            ? {
++                rewriteUserText: (text, _turnInput, sessionId?: string) =>
++                  runtimeCoordinator.getAvailableCommands(options.instanceId, sessionId).pipe(
++                    Effect.map(
++                      Option.match({
++                        onNone: () => text,
++                        onSome: ({ skills }) =>
++                          rewriteAcpRegistrySkillMention(text, "factory-droid", skills),
++                      }),
++                    ),
++                  ),
++              }
++            : {}),
+           // A new Copilot session starts at its own effort, not the one the composer shows.
+           ...(isCopilot
+             ? {
+diff --git a/packages/provider-acp-registry/src/server/probe.ts b/packages/provider-acp-registry/src/server/probe.ts
+index 872f66f9b..2abdb588d 100644
+--- a/packages/provider-acp-registry/src/server/probe.ts
++++ b/packages/provider-acp-registry/src/server/probe.ts
+@@ -28,6 +28,7 @@ import type * as EffectAcpErrors from "effect-acp/errors";
+ import type * as EffectAcpSchema from "effect-acp/compat";
+ 
+ import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
++import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+ import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
+ import {
+   findModelConfigOption,
+@@ -309,6 +310,52 @@ const emptyAcpRegistryAvailableCommands = (): AcpRegistryAvailableCommands => ({
+   skills: [],
+ });
+ 
++const isFactoryDroidSettings = (settings: AcpRegistrySettings): boolean =>
++  settings.source === "local"
++    ? /^(?:factory-)?droid(?:\.exe|\.cmd)?$/i.test(settings.commandPath.split(/[\\/]/).pop() ?? "")
++    : settings.agentId === "factory-droid";
++
++const LEADING_SKILL_MENTION = new RegExp(`^\\s*${SKILL_MENTION_PATTERN.source}`, "u");
++
++/** Rewrites a leading T3 `$skill` mention to the native command form Factory Droid expects. */
++export function rewriteAcpRegistrySkillMention(
++  text: string,
++  agentId: string,
++  skills: ReadonlyArray<ServerProviderSkill>,
++): string {
++  if (agentId !== "factory-droid") return text;
++  const match = LEADING_SKILL_MENTION.exec(text);
++  if (match === null) return text;
++  const name = match[2];
++  if (name === undefined || !skills.some((skill) => skill.enabled && skill.name === name)) {
++    return text;
++  }
++  return `/${name}${text.slice(match[0].length)}`;
++}
++
++function normalizeFactoryDroidCommands(
++  commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
++): AcpRegistryAvailableCommands {
++  const seen = new Set<string>();
++  const skills: Array<ServerProviderSkill> = [];
++  for (const command of commands) {
++    const name = boundedOpaqueValue(command.name, MAX_ID_LENGTH);
++    if (name === undefined) continue;
++    const key = name.toLowerCase();
++    if (seen.has(key)) continue;
++    seen.add(key);
++    const description = boundedText(command.description, MAX_DESCRIPTION_LENGTH);
++    skills.push({
++      name,
++      ...(description ? { description } : {}),
++      path: `acp://skill/${encodeURIComponent(name)}`,
++      scope: "agent",
++      enabled: true,
++    });
++  }
++  return { slashCommands: [], skills };
++}
++
+ function acpRegistryAdvertisesModelCatalog(
+   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
+   modelState?: EffectAcpSchema.SessionModelState | null,
+@@ -322,7 +369,9 @@ function acpRegistryAdvertisesModelCatalog(
+ 
+ export function normalizeAcpRegistryCommands(
+   commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
++  agentId?: string,
+ ): AcpRegistryAvailableCommands {
++  if (agentId === "factory-droid") return normalizeFactoryDroidCommands(commands);
+   const seen = new Set<string>();
+   const slashCommands: Array<ServerProviderSlashCommand> = [];
+   const skills: Array<ServerProviderSkill> = [];
+@@ -645,10 +694,13 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
+       yield* runtime.handleSessionUpdate((notification) => {
+         const update = notification.update;
+         if (update.sessionUpdate === "available_commands_update") {
+-          return Ref.set(commandsRef, normalizeAcpRegistryCommands(update.availableCommands)).pipe(
+-            Effect.andThen(Deferred.succeed(commandsAdvertised, undefined)),
+-            Effect.asVoid,
+-          );
++          return Ref.set(
++            commandsRef,
++            normalizeAcpRegistryCommands(
++              update.availableCommands,
++              isFactoryDroidSettings(input.settings) ? "factory-droid" : undefined,
++            ),
++          ).pipe(Effect.andThen(Deferred.succeed(commandsAdvertised, undefined)), Effect.asVoid);
+         }
+         if (update.sessionUpdate === "config_option_update") {
+           const hasAdvertisedModels = acpRegistryAdvertisesModelCatalog(update.configOptions);
+diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
+index 0428c552d..49fd8fab2 100644
+--- a/packages/provider-acp/src/server/adapter.ts
++++ b/packages/provider-acp/src/server/adapter.ts
+@@ -9756,7 +9756,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+                   );
+                   return updated;
+                 });
+-                yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
++                yield* (
++                  (
++                    flavor.onAvailableCommandsUpdate as
++                      | ((
++                          commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
++                          sessionId: string,
++                        ) => Effect.Effect<void>)
++                      | undefined
++                  )?.(advertisedCommands, sessionId) ?? Effect.void
++                );
+               }
+               if (
+                 notification.update.sessionUpdate === "config_option_update" &&
+@@ -12455,17 +12464,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+             ...(toolExposure === undefined ? {} : { toolExposure }),
+           } satisfies T3AcpInstructionState;
++          const rewriteUserText = flavor.rewriteUserText as
++            | ((
++                text: string,
++                turnInput: unknown,
++                sessionId: string,
++              ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>)
++            | undefined;
+           const rewrittenUserText =
+-            flavor.rewriteUserText === undefined
++            rewriteUserText === undefined
+               ? turnInput.message.text
+-              : yield* flavor
+-                  .rewriteUserText(turnInput.message.text, turnInput)
+-                  .pipe(
+-                    Effect.provideService(
+-                      ChildProcessSpawner.ChildProcessSpawner,
+-                      childProcessSpawner,
+-                    ),
+-                  );
++              : yield* rewriteUserText(turnInput.message.text, turnInput, sessionId).pipe(
++                  Effect.provideService(
++                    ChildProcessSpawner.ChildProcessSpawner,
++                    childProcessSpawner,
++                  ),
++                );
+           const userText = yield* neutralizePromptCitationSlashCommands(
+             rewrittenUserText,
+             sessionId,

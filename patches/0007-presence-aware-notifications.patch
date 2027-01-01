@@ -1,11 +1,12 @@
 diff --git a/apps/server/src/background/BackgroundPolicy.ts b/apps/server/src/background/BackgroundPolicy.ts
-index d51fa63bd..3b2f04025 100644
+index d51fa63b..892fbf6d 100644
 --- a/apps/server/src/background/BackgroundPolicy.ts
 +++ b/apps/server/src/background/BackgroundPolicy.ts
-@@ -15,11 +15,31 @@ import * as DateTime from "effect/DateTime";
+@@ -15,11 +15,32 @@ import * as DateTime from "effect/DateTime";
  import * as Context from "effect/Context";
  import * as Effect from "effect/Effect";
  import * as Layer from "effect/Layer";
++import * as Option from "effect/Option";
 +import * as PubSub from "effect/PubSub";
  import * as Ref from "effect/Ref";
 +import * as Stream from "effect/Stream";
@@ -34,19 +35,21 @@ index d51fa63bd..3b2f04025 100644
  export class BackgroundPolicy extends Context.Service<
    BackgroundPolicy,
    {
-@@ -196,6 +216,7 @@ function computeSnapshot(input: {
+@@ -196,6 +217,9 @@ function computeSnapshot(input: {
  export const make = Effect.fn("background.policy.make")(function* () {
    const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
    const serverSettings = yield* ServerSettings.ServerSettingsService;
-+  const presenceChanges = yield* BackgroundPresenceChanges;
++  const presenceChanges = yield* Effect.serviceOption(BackgroundPresenceChanges);
++  const notifyPresenceChanges = () =>
++    Option.isSome(presenceChanges) ? presenceChanges.value.notify() : Effect.void;
    const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
  
    const backgroundActivitySettings = serverSettings.getSettings.pipe(
-@@ -234,21 +255,24 @@ export const make = Effect.fn("background.policy.make")(function* () {
+@@ -234,21 +258,24 @@ export const make = Effect.fn("background.policy.make")(function* () {
        expiresAt,
      };
      yield* Ref.update(leasesRef, (leases) => upsertClientActivityLease(leases, lease, now));
-+    yield* presenceChanges.notify();
++    yield* notifyPresenceChanges();
    });
  
    const removeRpcClient: BackgroundPolicy["Service"]["removeRpcClient"] = (
@@ -66,11 +69,11 @@ index d51fa63bd..3b2f04025 100644
 -      return next;
 -    });
 +      return [removed, next] as const;
-+    }).pipe(Effect.flatMap((removed) => (removed ? presenceChanges.notify() : Effect.void)));
++    }).pipe(Effect.flatMap((removed) => (removed ? notifyPresenceChanges() : Effect.void)));
  
    const shouldRunScopeWork: BackgroundPolicy["Service"]["shouldRunScopeWork"] = Effect.fn(
      "BackgroundPolicy.shouldRunScopeWork",
-@@ -277,15 +301,18 @@ export const make = Effect.fn("background.policy.make")(function* () {
+@@ -277,15 +304,18 @@ export const make = Effect.fn("background.policy.make")(function* () {
        Effect.andThen(
          Effect.gen(function* () {
            const now = yield* DateTime.now;
@@ -87,11 +90,11 @@ index d51fa63bd..3b2f04025 100644
 -            return next;
 +            return [expired, next] as const;
            });
-+          if (removed) yield* presenceChanges.notify();
++          if (removed) yield* notifyPresenceChanges();
          }),
        ),
      ),
-@@ -301,4 +328,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
+@@ -301,4 +331,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
    });
  });
  
@@ -101,7 +104,7 @@ index d51fa63bd..3b2f04025 100644
 +);
 diff --git a/apps/server/src/notifications/NotificationPolicy.ts b/apps/server/src/notifications/NotificationPolicy.ts
 new file mode 100644
-index 000000000..fddb48687
+index 00000000..fddb4868
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationPolicy.ts
 @@ -0,0 +1,139 @@
@@ -246,7 +249,7 @@ index 000000000..fddb48687
 +}
 diff --git a/apps/server/src/notifications/NotificationScheduleStore.ts b/apps/server/src/notifications/NotificationScheduleStore.ts
 new file mode 100644
-index 000000000..2d243de7a
+index 00000000..2d243de7
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationScheduleStore.ts
 @@ -0,0 +1,262 @@
@@ -514,7 +517,7 @@ index 000000000..2d243de7a
 +}
 diff --git a/apps/server/src/notifications/NotificationScheduler.ts b/apps/server/src/notifications/NotificationScheduler.ts
 new file mode 100644
-index 000000000..d25e92c2b
+index 00000000..d25e92c2
 --- /dev/null
 +++ b/apps/server/src/notifications/NotificationScheduler.ts
 @@ -0,0 +1,1102 @@
@@ -1621,7 +1624,7 @@ index 000000000..d25e92c2b
 +  } satisfies NotificationScheduler;
 +});
 diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
-index 9bdc34fd2..c071e5dda 100644
+index 9bdc34fd..c071e5dd 100644
 --- a/apps/server/src/orchestration-v2/ProjectionStore.ts
 +++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
 @@ -1864,6 +1864,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
@@ -1643,22 +1646,22 @@ index 9bdc34fd2..c071e5dda 100644
            ),
          );
 diff --git a/apps/server/src/persistence/Migrations.ts b/apps/server/src/persistence/Migrations.ts
-index 6231de042..e32236cd8 100644
+index 6231de04..c13a071e 100644
 --- a/apps/server/src/persistence/Migrations.ts
 +++ b/apps/server/src/persistence/Migrations.ts
 @@ -530,6 +530,7 @@ const migrationEntries = [
      () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
    ],
    [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
-+  [193, "NotificationSchedules", () => import("./Migrations/193_NotificationSchedules.ts")],
++  [186, "NotificationSchedules", () => import("./Migrations/186_NotificationSchedules.ts")],
  ] as const;
  
  export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
-diff --git a/apps/server/src/persistence/Migrations/193_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/193_NotificationSchedules.ts
+diff --git a/apps/server/src/persistence/Migrations/186_NotificationSchedules.ts b/apps/server/src/persistence/Migrations/186_NotificationSchedules.ts
 new file mode 100644
-index 000000000..bc868b303
+index 00000000..bc868b30
 --- /dev/null
-+++ b/apps/server/src/persistence/Migrations/193_NotificationSchedules.ts
++++ b/apps/server/src/persistence/Migrations/186_NotificationSchedules.ts
 @@ -0,0 +1,25 @@
 +import * as Effect from "effect/Effect";
 +import * as SqlClient from "effect/sql/SqlClient";
@@ -1686,7 +1689,7 @@ index 000000000..bc868b303
 +  `;
 +});
 diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
-index da762c268..eba3935c4 100644
+index da762c26..eba3935c 100644
 --- a/apps/server/src/relay/AgentAwarenessRelay.ts
 +++ b/apps/server/src/relay/AgentAwarenessRelay.ts
 @@ -10,6 +10,7 @@ import {
@@ -2382,7 +2385,7 @@ index da762c268..eba3935c4 100644
        return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);
      }),
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index cd17c37a8..db8fa2af3 100644
+index cd17c37a..db8fa2af 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
 @@ -153,6 +153,7 @@ import * as Keybindings from "./keybindings.ts";
@@ -2405,7 +2408,7 @@ index cd17c37a8..db8fa2af3 100644
  const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
  
 diff --git a/apps/web/src/lib/backgroundActivityReporter.ts b/apps/web/src/lib/backgroundActivityReporter.ts
-index 60f646697..ab35a57c5 100644
+index 60f64669..ab35a57c 100644
 --- a/apps/web/src/lib/backgroundActivityReporter.ts
 +++ b/apps/web/src/lib/backgroundActivityReporter.ts
 @@ -5,7 +5,8 @@ import {
@@ -2432,7 +2435,7 @@ index 60f646697..ab35a57c5 100644
      return null;
    }
 diff --git a/infra/relay/src/agentActivity/AgentActivityPublisher.ts b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
-index 7e6a8cb47..19ae44dc5 100644
+index 7e6a8cb4..19ae44dc 100644
 --- a/infra/relay/src/agentActivity/AgentActivityPublisher.ts
 +++ b/infra/relay/src/agentActivity/AgentActivityPublisher.ts
 @@ -69,6 +69,14 @@ export class AgentActivityPublisher extends Context.Service<
@@ -2562,7 +2565,7 @@ index 7e6a8cb47..19ae44dc5 100644
      }),
    });
 diff --git a/infra/relay/src/agentActivity/ApnsDeliveries.ts b/infra/relay/src/agentActivity/ApnsDeliveries.ts
-index d5af0ed2f..b9bb0dfbb 100644
+index d5af0ed2..b9bb0dfb 100644
 --- a/infra/relay/src/agentActivity/ApnsDeliveries.ts
 +++ b/infra/relay/src/agentActivity/ApnsDeliveries.ts
 @@ -1,6 +1,7 @@
@@ -2900,7 +2903,7 @@ index d5af0ed2f..b9bb0dfbb 100644
            userId: input.target.user_id,
            deviceId: input.target.device_id,
 diff --git a/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts b/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
-index d16b123be..ea48e4108 100644
+index d16b123b..ea48e410 100644
 --- a/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
 +++ b/infra/relay/src/agentActivity/ApnsDeliveryQueue.ts
 @@ -64,6 +64,9 @@ export class ApnsDeliveryQueue extends Context.Service<
@@ -3003,7 +3006,7 @@ index d16b123be..ea48e4108 100644
            createdAt: DateTime.formatIso(now),
            expiresAt: expiresAtForJob(now.epochMilliseconds),
 diff --git a/infra/relay/src/agentActivity/FcmDeliveries.ts b/infra/relay/src/agentActivity/FcmDeliveries.ts
-index 0766d1c11..4652ac239 100644
+index 0766d1c1..4652ac23 100644
 --- a/infra/relay/src/agentActivity/FcmDeliveries.ts
 +++ b/infra/relay/src/agentActivity/FcmDeliveries.ts
 @@ -30,6 +30,7 @@ import {
@@ -3124,7 +3127,7 @@ index 0766d1c11..4652ac239 100644
            preferences.value.liveActivitiesEnabled &&
            previousAggregate &&
 diff --git a/infra/relay/src/agentActivity/agentActivityAlerts.ts b/infra/relay/src/agentActivity/agentActivityAlerts.ts
-index 74578413e..486f9d137 100644
+index 74578413..486f9d13 100644
 --- a/infra/relay/src/agentActivity/agentActivityAlerts.ts
 +++ b/infra/relay/src/agentActivity/agentActivityAlerts.ts
 @@ -168,6 +168,16 @@ export function alertForTerminalAggregate(input: {
@@ -3155,7 +3158,7 @@ index 74578413e..486f9d137 100644
        isFreshTerminalNotification(input.updatedAt, input.nowMs))
    );
 diff --git a/infra/relay/src/agentActivity/apnsDeliveryJobs.ts b/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
-index b732507a7..d3ce8012e 100644
+index b732507a..d3ce8012 100644
 --- a/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
 +++ b/infra/relay/src/agentActivity/apnsDeliveryJobs.ts
 @@ -60,6 +60,8 @@ export const ApnsDeliveryJobPayload = Schema.Struct({
@@ -3186,7 +3189,7 @@ index b732507a7..d3ce8012e 100644
      expiresAt: input.expiresAt,
    };
 diff --git a/infra/relay/src/environments/EnvironmentPublishSignatures.ts b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
-index 068f3e978..05bae1db9 100644
+index 068f3e97..05bae1db 100644
 --- a/infra/relay/src/environments/EnvironmentPublishSignatures.ts
 +++ b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
 @@ -1,11 +1,14 @@
@@ -3341,7 +3344,7 @@ index 068f3e978..05bae1db9 100644
  });
  
 diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
-index 0f076e191..cce73d9f6 100644
+index 0f076e19..cce73d9f 100644
 --- a/infra/relay/src/http/Api.ts
 +++ b/infra/relay/src/http/Api.ts
 @@ -1497,6 +1497,7 @@ export const layerServerApi = HttpApiBuilder.group(
@@ -3507,7 +3510,7 @@ index 0f076e191..cce73d9f6 100644
          "registerManagedEndpointRecovery",
          Effect.fn("relay.api.server.registerManagedEndpointRecovery")(
 diff --git a/packages/contracts/src/relay.ts b/packages/contracts/src/relay.ts
-index bb9394c5f..966586fd4 100644
+index bb9394c5..966586fd 100644
 --- a/packages/contracts/src/relay.ts
 +++ b/packages/contracts/src/relay.ts
 @@ -276,11 +276,15 @@ export const RelayManagedEndpointRecoveryProofPayload = Schema.Union([
@@ -3599,7 +3602,7 @@ index bb9394c5f..966586fd4 100644
        "updateLinkPreferences",
        "/v1/environments/:environmentId/link-preferences",
 diff --git a/packages/shared/src/relayJwt.ts b/packages/shared/src/relayJwt.ts
-index 1752754c7..daa421312 100644
+index 1752754c..daa42131 100644
 --- a/packages/shared/src/relayJwt.ts
 +++ b/packages/shared/src/relayJwt.ts
 @@ -19,6 +19,7 @@ export const RELAY_HEALTH_REQUEST_TYP = "t3-cloud-health+jwt";

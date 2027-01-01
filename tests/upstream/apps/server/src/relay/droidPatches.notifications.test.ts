@@ -207,7 +207,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     streamDomainEvents: Stream.empty,
     streamDomainEventsFrom: () => Stream.empty,
     streamReactorEvents: () => Stream.empty,
-  });
+  } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
   const requests: RecordedRequest[] = [];
   const fetch: typeof globalThis.fetch = Object.assign(
     (
@@ -251,7 +251,29 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   });
   const store = NotificationScheduleStore.makeMemoryStore();
-  const relay = yield* AgentAwarenessRelay.make.pipe(
+  const projects = ProjectService.ProjectService.of({
+    create: unused,
+    bootstrap: unused,
+    update: unused,
+    finishClone: unused,
+    delete: unused,
+    getByWorkspaceRoot: unused,
+    workspaceScanDirectory: unused,
+    snapshot: Ref.get(currentProject).pipe(
+      Effect.map((project) => ({ projects: [project], updatedAt: NOW })),
+    ),
+    listPage: unused,
+    getShell: unused,
+    listShells: unused,
+    topologyRevision: Effect.succeed(0),
+    getById: () => Ref.get(currentProject).pipe(Effect.asSome),
+  });
+  const relay = yield* AgentAwarenessRelay.makeWithSource({
+    threads,
+    projects,
+    clientLeases: Effect.succeed([]),
+    holdPhoneAlerts: Effect.succeed(false),
+  } as unknown as AgentAwarenessRelay.AgentAwarenessSource).pipe(
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -262,23 +284,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
       getEnvironmentId: Effect.succeed(ENVIRONMENT_ID),
     }),
-    Effect.provideService(ProjectService.ProjectService, {
-      create: unused,
-      bootstrap: unused,
-      update: unused,
-      finishClone: unused,
-      delete: unused,
-      getByWorkspaceRoot: unused,
-      workspaceScanDirectory: unused,
-      snapshot: Ref.get(currentProject).pipe(
-        Effect.map((project) => ({ projects: [project], updatedAt: NOW })),
-      ),
-      listPage: unused,
-      getShell: unused,
-      listShells: unused,
-      topologyRevision: Effect.succeed(0),
-      getById: () => Ref.get(currentProject).pipe(Effect.asSome),
-    }),
+    Effect.provideService(ProjectService.ProjectService, projects),
     Effect.provideService(NotificationScheduleStore.NotificationScheduleStore, store),
     Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.Fetch, fetch),

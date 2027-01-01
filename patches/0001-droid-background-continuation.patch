@@ -1,5 +1,5 @@
 diff --git a/packages/provider-acp-registry/src/server/adapter.ts b/packages/provider-acp-registry/src/server/adapter.ts
-index 49bcd6811..b020f8a75 100644
+index 49bcd681..b020f8a7 100644
 --- a/packages/provider-acp-registry/src/server/adapter.ts
 +++ b/packages/provider-acp-registry/src/server/adapter.ts
 @@ -293,7 +293,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
@@ -32,7 +32,7 @@ index 49bcd6811..b020f8a75 100644
        ? {
            clientCapabilitiesMeta: {
 diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp/src/server/adapter.ts
-index cfde6952a..5521f4244 100644
+index cfde6952..9d383d54 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
 @@ -2088,6 +2088,8 @@ interface ActiveAcpTurn {
@@ -80,7 +80,7 @@ index cfde6952a..5521f4244 100644
                if (
                  toolStatus(tool.status) === "running" &&
                  !context.unawaitedToolCallIds.has(tool.toolCallId) &&
-@@ -6306,6 +6316,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6306,6 +6316,33 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
            return false;
          };
  
@@ -102,8 +102,7 @@ index cfde6952a..5521f4244 100644
 +        // Background tools and subagents are `hasDeferredBackgroundWork`'s, which skips
 +        // persistent tasks that never end.
 +        const isForegroundTool = (tool: AcpToolCallState) =>
-+          extractSubagentUpdate(tool) === undefined &&
-+          flavor.toolOutlivesPrompt?.(tool) !== true;
++          extractSubagentUpdate(tool) === undefined && flavor.toolOutlivesPrompt?.(tool) !== true;
 +
 +        const blocksDeferredFinalize = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
 +          // Only Droid's continuation flow keeps the turn open for foreground requests and tools.
@@ -115,7 +114,7 @@ index cfde6952a..5521f4244 100644
          const rearmDeferredFinalize =
            /* Provider events include streaming deltas; avoid a span for each update. */
            Effect.fnUntraced(function* (context: ActiveAcpTurn) {
-@@ -6314,6 +6352,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6314,6 +6351,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              if (hasDeferredBackgroundWork(context)) return;
              yield* scheduleDeferredFinalize(context);
            });
@@ -133,7 +132,7 @@ index cfde6952a..5521f4244 100644
  
          interface OutlivingSubagentCandidate {
            readonly subagent: ActiveAcpSubagent;
-@@ -6694,7 +6743,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6694,7 +6742,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
            projectedStatus?: ProjectedToolStatus,
            rawPayload?: unknown,
          ) {
@@ -144,7 +143,7 @@ index cfde6952a..5521f4244 100644
            const merged = mergeToolCallState(previous, incoming);
            const toolCall = flavor.normalizeToolCall?.(merged) ?? merged;
            context.tools.set(toolCall.toolCallId, toolCall);
-@@ -6782,7 +6833,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -6782,7 +6832,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              nativeId: toolCall.toolCallId,
              strength: "strong" as const,
            };
@@ -156,7 +155,7 @@ index cfde6952a..5521f4244 100644
            context.toolStartedAt.set(toolCall.toolCallId, startedAt);
            const completedAt = completedAtForStatus(status, now);
            const title = toolCall.title ?? null;
-@@ -8600,11 +8654,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -8600,11 +8653,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                    Effect.ensuring(
                      runRuntimeCallbackAtGeneration(
                        generation,
@@ -169,7 +168,7 @@ index cfde6952a..5521f4244 100644
                      ).pipe(Effect.asVoid),
                    ),
                  );
-@@ -9359,10 +9409,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -9359,10 +9408,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  trackedTurn !== null && params.sessionId === (yield* Ref.get(activeSessionId))
                    ? trackedTurn.tools.get(params.toolCall.toolCallId)
                    : undefined;
@@ -188,7 +187,7 @@ index cfde6952a..5521f4244 100644
                ) {
                  if (!(yield* awaitRequestTurn(handlerGeneration)))
                    return { outcome: { outcome: "cancelled" } } as const;
-@@ -9370,9 +9425,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -9370,9 +9424,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                const admitted = yield* runRuntimeCallbackAtGeneration(
                  handlerGeneration,
                  Effect.gen(function* () {
@@ -199,7 +198,7 @@ index cfde6952a..5521f4244 100644
                    const disposition = dispositionFor(
                      context?.input.runtimePolicy ?? latestRuntimePolicy,
                      policyRequest(
-@@ -9429,11 +9482,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -9429,11 +9481,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  Effect.ensuring(
                    runRuntimeCallbackAtGeneration(
                      handlerGeneration,
@@ -212,7 +211,7 @@ index cfde6952a..5521f4244 100644
                    ).pipe(Effect.asVoid),
                  ),
                );
-@@ -10513,7 +10562,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10513,7 +10561,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
          const terminalizeOpenForegroundTools = Effect.fnUntraced(function* (
            context: ActiveAcpTurn,
            status: "completed" | "failed" = "completed",
@@ -221,7 +220,7 @@ index cfde6952a..5521f4244 100644
          ) {
            for (const tool of context.tools.values()) {
              if (status === "completed" && context.unawaitedToolCallIds.has(tool.toolCallId)) {
-@@ -10522,6 +10571,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10522,6 +10570,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
              if (!acpCompletedTurnShouldTerminalizeTool(tool, { ...flavor, extractSubagentUpdate }))
                continue;
              if (options?.unstartedOnly === true && tool.status !== "pending") continue;
@@ -233,7 +232,7 @@ index cfde6952a..5521f4244 100644
              yield* emitTool(context, tool, status);
            }
          });
-@@ -10902,6 +10956,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10902,6 +10955,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                });
              }
            }
@@ -250,7 +249,7 @@ index cfde6952a..5521f4244 100644
            yield* Ref.set(activeTurn, null);
            yield* reportRuntimeGone;
            if ((settledStatus === "completed" || keepsHeldWork) && !directStopQuarantine) {
-@@ -10927,24 +10991,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -10927,24 +10990,29 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
          scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (context) {
            if (!defersFinalizeForBackgroundWork) return;
            if (!context.promptSettled || context.finalized || context.interrupted) return;
@@ -288,7 +287,7 @@ index cfde6952a..5521f4244 100644
              if (pendingReply) {
                context.replyOpen = true;
                context.steerBoundary?.onReplyResumed?.();
-@@ -11983,6 +12052,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -11983,6 +12051,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                        : false;
                    if (context.finalized) return;
                    if (deferredBackgroundWork || pendingReply) {
@@ -301,7 +300,7 @@ index cfde6952a..5521f4244 100644
                      if (!pendingReply && !pendingSteerReply) {
                        yield* settlePendingPromptSteers(context, status);
                      }
-@@ -12257,6 +12332,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12257,6 +12331,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                  new Map(current).set(requestedSessionId, initialNativeMetadata),
                );
              }
@@ -309,7 +308,7 @@ index cfde6952a..5521f4244 100644
              const context: ActiveAcpTurn = {
                input: turnInput,
                providerTurnId,
-@@ -12289,6 +12365,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12289,6 +12364,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
                nativeMetadata: initialNativeMetadata,
                tools: new Map(),
@@ -320,7 +319,7 @@ index cfde6952a..5521f4244 100644
                claimedToolResults: new Map(),
                recoveredImageChars: 0,
                drainedToolResultKeys: new Set(),
-@@ -12300,6 +12380,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12300,6 +12379,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                subagentsBySessionId: new Map(),
                pendingSubagentNotifications: new Map(),
                unawaitedToolCallIds: new Set(),

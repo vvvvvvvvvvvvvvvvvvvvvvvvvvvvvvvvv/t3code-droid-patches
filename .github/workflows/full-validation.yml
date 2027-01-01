@@ -199,11 +199,14 @@ jobs:
       - name: Run full upstream package tests
         working-directory: upstream
         run: |
+          # Package configs without their own timeout use Vitest's 5s default, while the root
+          # config gives the same suites 60s. Match that here so CPU-bound benchmarks do not
+          # time out when four package tasks share a runner.
           vp run --parallel --concurrency-limit 4 \
             --filter '!t3' \
             --filter '!@t3tools/monorepo' \
             --filter '!@t3tools/web' \
-            test
+            test --testTimeout 60000
 
   web:
     name: Full web tests ${{ inputs.upstream_tag }} (${{ matrix.shard }}/2)

@@ -49,6 +49,9 @@
       "tests": [
         "packages/provider-acp-registry/src/server/droidPatches.skills.test.ts",
         "apps/server/src/orchestration-v2/Adapters/droidPatches.skills.test.ts"
+      ],
+      "fallbackFiles": [
+        "patches/0003-droid-skill-classification.nightly.patch"
       ]
     },
     {
