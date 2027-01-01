@@ -78,7 +78,7 @@ jobs:
     needs: [resolve]
     if: needs.resolve.outputs.has_build == 'true'
     strategy:
-      fail-fast: false
+      fail-fast: true
       max-parallel: 1
       matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
     uses: ./.github/workflows/full-validation.yml
@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: true
       max-parallel: 1
       matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
     env:
@@ -112,7 +112,7 @@ jobs:
       - name: Setup Vite+ and Node.js
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
-          node-version: "26.14.0"
+          node-version: "26.15.1"
           cache: false
           run-install: false
 

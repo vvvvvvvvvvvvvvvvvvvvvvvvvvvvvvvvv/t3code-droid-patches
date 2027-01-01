@@ -192,7 +192,7 @@ Update behavior:
 # Fetch v0.1.16 and its patch base commits
 node scripts/prepare-upstream.mjs --directory /tmp/t3-upstream --tag v0.1.16
 
-# Install upstream dependencies with Vite+ (Node 26.14.0 as required by upstream)
+# Install upstream dependencies with Vite+ (Node 26.15.1 as required by upstream)
 cd /tmp/t3-upstream
 vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
 cd -
