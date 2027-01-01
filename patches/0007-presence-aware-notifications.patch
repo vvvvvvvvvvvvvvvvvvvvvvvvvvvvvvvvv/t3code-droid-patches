@@ -3411,7 +3411,7 @@ index 068f3e97..5e96f95e 100644
  });
  
 diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
-index 0f076e19..b90d4b2c 100644
+index 0f076e19..56c9c2c6 100644
 --- a/infra/relay/src/http/Api.ts
 +++ b/infra/relay/src/http/Api.ts
 @@ -1497,6 +1497,7 @@ export const layerServerApi = HttpApiBuilder.group(
@@ -3422,7 +3422,7 @@ index 0f076e19..b90d4b2c 100644
            });
          },
          mapErrorTags({
-@@ -1614,6 +1615,147 @@ export const layerServerApi = HttpApiBuilder.group(
+@@ -1614,6 +1615,153 @@ export const layerServerApi = HttpApiBuilder.group(
      );
  
      return activityHandlers
@@ -3461,6 +3461,12 @@ index 0f076e19..b90d4b2c 100644
 +            });
 +          },
 +          mapErrorTags({
++            AgentActivityPublishReplayed: (_error, traceId) =>
++              new RelayAgentActivityPublishProofInvalidError({
++                code: "agent_activity_publish_proof_invalid",
++                reason: "replayed_nonce",
++                traceId,
++              }),
 +            AgentActivityPublishRateLimited: (_error, traceId) =>
 +              new RelayAgentActivityPublishRateLimitedError({
 +                code: "agent_activity_publish_rate_limited",
