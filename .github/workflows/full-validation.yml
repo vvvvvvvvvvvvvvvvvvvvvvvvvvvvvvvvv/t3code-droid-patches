@@ -196,17 +196,15 @@ jobs:
         working-directory: upstream
         run: vp run --filter @t3tools/desktop ensure:electron
 
-      - name: Allow Cursor SDK sandbox on Ubuntu
+      - name: Allow Cursor SDK sandbox namespaces
+        working-directory: upstream
         run: |
-          sudo tee /etc/apparmor.d/t3-cursor-sandbox >/dev/null <<'PROFILE'
-          abi <abi/4.0>,
-          include <tunables/global>
-
-          profile t3-cursor-sandbox /**/node_modules/@cursor/sdk-linux-*/bin/cursorsandbox flags=(unconfined) {
-            userns,
-          }
-          PROFILE
-          sudo apparmor_parser -r /etc/apparmor.d/t3-cursor-sandbox
+          # The runner's AppArmor userns restriction blocks the SDK's sandbox preflight.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          helper="$(find node_modules -type f -name cursorsandbox -print -quit)"
+          test -n "$helper"
+          printf '%s' '{"sandbox":{"type":"workspace_readwrite","cwd":"/tmp"}}' > "${RUNNER_TEMP}/cursor-sandbox-policy.json"
+          "$helper" --policy "${RUNNER_TEMP}/cursor-sandbox-policy.json" --preflight-only -- /bin/true
 
       - name: Run full upstream package tests
         working-directory: upstream
