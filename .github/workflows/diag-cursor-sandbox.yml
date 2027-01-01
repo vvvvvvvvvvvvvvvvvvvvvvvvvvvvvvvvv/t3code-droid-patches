@@ -38,6 +38,7 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/t3-cursor-sandbox
           echo "parser exit: $?"
           sudo aa-status | grep -i cursor
+          printf '%s' '{"sandbox":{"type":"workspace_readwrite","cwd":"/tmp"}}' > policy.json
           echo "--- preflight after profile ---"
           "$helper" --policy policy.json --preflight-only -- /bin/true
           echo "preflight after profile exit: $?"
@@ -46,6 +47,7 @@ jobs:
           echo "unshare after profile exit: $?"
           echo "--- preflight after sysctl disable ---"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          printf '%s' '{"sandbox":{"type":"workspace_readwrite","cwd":"/tmp"}}' > policy.json
           "$helper" --policy policy.json --preflight-only -- /bin/true
           echo "preflight after sysctl exit: $?"
           echo "--- apparmor denials ---"
