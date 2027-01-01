@@ -65,6 +65,9 @@
       "summary": "Project Factory Droid html_render calls inline, including {text} result envelopes and unnamed calls.",
       "tests": [
         "apps/server/src/orchestration-v2/Adapters/droidPatches.html.test.ts"
+      ],
+      "fallbackFiles": [
+        "patches/0004-droid-inline-html-artifacts.nightly.patch"
       ]
     },
     {
