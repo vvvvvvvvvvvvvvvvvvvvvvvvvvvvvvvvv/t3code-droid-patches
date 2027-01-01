@@ -1689,7 +1689,7 @@ index 00000000..bc868b30
 +  `;
 +});
 diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
-index da762c26..eba3935c 100644
+index da762c26..53dec29b 100644
 --- a/apps/server/src/relay/AgentAwarenessRelay.ts
 +++ b/apps/server/src/relay/AgentAwarenessRelay.ts
 @@ -10,6 +10,7 @@ import {
@@ -2347,7 +2347,7 @@ index da762c26..eba3935c 100644
 +          ),
 +        ),
 +      ...(schedulerPresence === undefined ? {} : { presence: schedulerPresence }),
-+      domainEvents: threads.streamDomainEvents.pipe(
++      domainEvents: threads.streamReactorEvents("withTurnItems").pipe(
 +        Stream.mapError(
 +          (cause) =>
 +            new NotificationScheduler.NotificationSchedulerDependencyError({
@@ -3189,10 +3189,10 @@ index b732507a..d3ce8012 100644
      expiresAt: input.expiresAt,
    };
 diff --git a/infra/relay/src/environments/EnvironmentPublishSignatures.ts b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
-index 068f3e97..05bae1db 100644
+index 068f3e97..5e96f95e 100644
 --- a/infra/relay/src/environments/EnvironmentPublishSignatures.ts
 +++ b/infra/relay/src/environments/EnvironmentPublishSignatures.ts
-@@ -1,11 +1,14 @@
+@@ -1,22 +1,28 @@
  import {
 +  RelayAgentActivityAlertProofPayload,
    RelayAgentActivityPublishProofPayload,
@@ -3207,7 +3207,48 @@ index 068f3e97..05bae1db 100644
    RELAY_ACTIVITY_PUBLISH_TYP,
    verifyRelayJwt,
  } from "@t3tools/shared/relayJwt";
-@@ -61,6 +64,12 @@ export class EnvironmentPublishSignatures extends Context.Service<
+ import { stableStringify } from "@t3tools/shared/relaySigning";
+ import * as Context from "effect/Context";
++import * as Digest from "effect/crypto/Digest";
+ import * as Signature from "effect/crypto/Signature";
+ import * as DateTime from "effect/DateTime";
+ import * as Effect from "effect/Effect";
++import * as Base64Url from "effect/encoding/Base64Url";
+ import * as Layer from "effect/Layer";
+ import * as Schema from "effect/Schema";
+ 
++import * as DpopProofs from "../auth/DpopProofs.ts";
+ import * as RelayConfiguration from "../Config.ts";
+ 
+ export class EnvironmentPublishSignatureExpired extends Schema.TaggedError<EnvironmentPublishSignatureExpired>()(
+@@ -38,7 +44,14 @@ export class EnvironmentPublishSignatureInvalid extends Schema.TaggedError<Envir
+     environmentId: Schema.String,
+     threadId: Schema.String,
+     reason: RelayAgentActivityPublishProofInvalidReason,
+-    stage: Schema.Literals(["decode_token", "verify_proof", "validate_claims"]),
++    stage: Schema.Literals([
++      "decode_token",
++      "verify_proof",
++      "validate_claims",
++      "validate_expiration",
++      "generate_replay_thumbprint",
++      "consume_nonce",
++    ]),
+     cause: Schema.optional(Schema.Defect()),
+   },
+ ) {
+@@ -51,6 +64,10 @@ export type EnvironmentPublishSignatureError =
+   | EnvironmentPublishSignatureExpired
+   | EnvironmentPublishSignatureInvalid;
+ 
++export type EnvironmentPublishAlertSignatureError =
++  | EnvironmentPublishSignatureError
++  | DpopProofs.DpopProofReplayPersistenceError;
++
+ export class EnvironmentPublishSignatures extends Context.Service<
+   EnvironmentPublishSignatures,
+   {
+@@ -61,14 +78,37 @@ export class EnvironmentPublishSignatures extends Context.Service<
        readonly threadId: string;
        readonly request: RelayAgentActivityPublishRequest;
      }) => Effect.Effect<{ readonly jti: string }, EnvironmentPublishSignatureError>;
@@ -3216,11 +3257,36 @@ index 068f3e97..05bae1db 100644
 +      readonly environmentPublicKey: string;
 +      readonly threadId: string;
 +      readonly request: RelayAgentActivityAlertRequest;
-+    }) => Effect.Effect<void, EnvironmentPublishSignatureError>;
++    }) => Effect.Effect<void, EnvironmentPublishAlertSignatureError>;
    }
  >()("t3code-relay/environments/EnvironmentPublishSignatures") {}
  
-@@ -124,6 +133,7 @@ const make = Effect.gen(function* () {
+ // The activity row stores each recent `jti`; hosts send UUIDs.
+ const MAX_PROOF_JTI_LENGTH = 255;
+ 
++function environmentPublishReplayThumbprintData(input: {
++  readonly environmentId: string;
++  readonly environmentPublicKey: string;
++}) {
++  return new TextEncoder().encode(
++    stableStringify({
++      environmentId: input.environmentId,
++      environmentPublicKey: input.environmentPublicKey,
++    }),
++  );
++}
++
++const formatEnvironmentPublishReplayThumbprint = (digest: Uint8Array) =>
++  `env-publish:${Base64Url.encode(digest)}`;
++
+ const make = Effect.gen(function* () {
++  const proofReplay = yield* DpopProofs.DpopProofReplay;
+   const config = yield* RelayConfiguration.RelayConfiguration;
++  const crypto = yield* Digest.Digest;
+   const signature = yield* Signature.Signature;
+ 
+   return EnvironmentPublishSignatures.of({
+@@ -124,6 +164,7 @@ const make = Effect.gen(function* () {
          proof.threadId !== input.threadId ||
          proof.sub !== input.environmentId ||
          proof.jti.length > MAX_PROOF_JTI_LENGTH ||
@@ -3228,7 +3294,7 @@ index 068f3e97..05bae1db 100644
          stableStringify(proof.state) !== stableStringify(input.request.state) ||
          (input.request.state !== null &&
            (input.request.state.environmentId !== input.environmentId ||
-@@ -138,6 +148,114 @@ const make = Effect.gen(function* () {
+@@ -138,6 +179,115 @@ const make = Effect.gen(function* () {
        }
        return { jti: proof.jti };
      }),
@@ -3283,6 +3349,7 @@ index 068f3e97..05bae1db 100644
 +        proof.environmentId !== input.environmentId ||
 +        proof.threadId !== input.threadId ||
 +        proof.sub !== input.environmentId ||
++        proof.jti.length > MAX_PROOF_JTI_LENGTH ||
 +        proof.alertId !== input.request.alertId ||
 +        stableStringify(proof.state) !== stableStringify(input.request.state) ||
 +        input.request.state.environmentId !== input.environmentId ||
@@ -3344,7 +3411,7 @@ index 068f3e97..05bae1db 100644
  });
  
 diff --git a/infra/relay/src/http/Api.ts b/infra/relay/src/http/Api.ts
-index 0f076e19..cce73d9f 100644
+index 0f076e19..b90d4b2c 100644
 --- a/infra/relay/src/http/Api.ts
 +++ b/infra/relay/src/http/Api.ts
 @@ -1497,6 +1497,7 @@ export const layerServerApi = HttpApiBuilder.group(
@@ -3355,7 +3422,7 @@ index 0f076e19..cce73d9f 100644
            });
          },
          mapErrorTags({
-@@ -1614,6 +1615,153 @@ export const layerServerApi = HttpApiBuilder.group(
+@@ -1614,6 +1615,147 @@ export const layerServerApi = HttpApiBuilder.group(
      );
  
      return activityHandlers
@@ -3410,12 +3477,6 @@ index 0f076e19..cce73d9f 100644
 +              new RelayAgentActivityPublishProofInvalidError({
 +                code: "agent_activity_publish_proof_invalid",
 +                reason: "invalid_signature_or_payload",
-+                traceId,
-+              }),
-+            DpopProofReplayPersistenceError: (_error, traceId) =>
-+              new RelayInternalError({
-+                code: "internal_error",
-+                reason: "persistence_failed",
 +                traceId,
 +              }),
 +            ApnsDeliveryJobQueuePayloadInvalid: (_error, traceId) =>

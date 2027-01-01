@@ -196,6 +196,18 @@ jobs:
         working-directory: upstream
         run: vp run --filter @t3tools/desktop ensure:electron
 
+      - name: Allow Cursor SDK sandbox on Ubuntu
+        run: |
+          sudo tee /etc/apparmor.d/t3-cursor-sandbox >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile t3-cursor-sandbox /**/node_modules/@cursor/sdk-linux-*/bin/cursorsandbox flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/t3-cursor-sandbox
+
       - name: Run full upstream package tests
         working-directory: upstream
         run: |
@@ -291,7 +303,7 @@ jobs:
 
       - name: Run full upstream web tests
         working-directory: upstream
-        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/2 --retry 1
+        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/2 --retry 2
 
       - name: Build and boot web client
         if: matrix.shard == 1

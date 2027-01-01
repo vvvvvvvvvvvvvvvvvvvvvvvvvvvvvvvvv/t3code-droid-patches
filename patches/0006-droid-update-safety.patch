@@ -75,7 +75,7 @@ index 71accd4a2..da777713e 100644
      baseDir: input.baseDir,
 diff --git a/apps/server/src/cloud/droidDistribution.ts b/apps/server/src/cloud/droidDistribution.ts
 new file mode 100644
-index 000000000..d9703907e
+index 000000000..fb1d28791f8461c7bcb43e377414fe20afaaaf3b
 --- /dev/null
 +++ b/apps/server/src/cloud/droidDistribution.ts
 @@ -0,0 +1,256 @@
@@ -83,7 +83,7 @@ index 000000000..d9703907e
 +import { cliReleaseChannelOf, releaseAssetUrl } from "@t3tools/shared/cliRelease";
 +import * as Effect from "effect/Effect";
 +import type * as FileSystem from "effect/FileSystem";
-+import { HttpClient } from "effect/http";
++import * as HttpClient from "effect/http/HttpClient";
 +import * as Option from "effect/Option";
 +import type * as Path from "effect/Path";
 +import * as Schema from "effect/Schema";
